@@ -43,7 +43,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Avval 95% gacha ishlagan android_kernel_xiaomi_sm7325 manbasini qidirish
           CANDIDATES=$(gh search repos "android_kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName'; gh search repos "kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName')
 
           for REPO in $CANDIDATES; do
@@ -62,11 +61,15 @@ jobs:
             exit 1
           fi
 
-      - name: 4. 680 MHz GPU Overclock + 5.4 Kernel API/Clang xatolarini avtomatik tuzatish
+      - name: 4. 680 MHz GPU Overclock + 5.4 Kernel API/Header xatolarini tuzatish
         run: |
           cd ~/kernel/src
 
+          # Makefile ichidan barcha -Werror bayroqlarini o'chirish
           find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
+
+          # rpmh_master_stat.h header yo'lini qo'shish
+          [ -f drivers/soc/qcom/Makefile ] && sed -i '1i ccflags-y += -I$(srctree)/drivers/soc/qcom' drivers/soc/qcom/Makefile
 
           cat << 'EOF' > ~/tools/apply_patches.py
           import glob, re
@@ -102,7 +105,7 @@ jobs:
                           f.write(new_txt)
                       print(f"[DTS PATCHED] {dts_file}: qcom,gpu-freq 680 MHz ga oshirildi!")
 
-          # 3. Linux 5.4.260+ pm_qos -> cpu_latency_qos API moslashuvi (cnss2 va boshqa drayverlar uchun)
+          # 3. Linux 5.4.260+ pm_qos -> cpu_latency_qos API moslashuvi
           for src_file in glob.glob("drivers/**/*.c", recursive=True):
               with open(src_file, "r", errors="ignore") as f:
                   txt = f.read()
@@ -139,6 +142,7 @@ jobs:
           ./scripts/config --file out/.config -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d WERROR -d CONFIG_DYNAMIC_DEBUG
           make O=out ARCH=arm64 olddefconfig
 
+          SRC_DIR=$(pwd)
           if ! make -j$(nproc --all) O=out ARCH=arm64 \
             CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
@@ -146,7 +150,7 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LLVM=1 \
             LLVM_IAS=1 \
-            KCFLAGS="-Wno-error -Wno-incompatible-pointer-types -Wno-return-type" > ~/build.log 2>&1; then
+            KCFLAGS="-Wno-error -Wno-incompatible-pointer-types -Wno-return-type -I${SRC_DIR}/drivers/soc/qcom" > ~/build.log 2>&1; then
             echo "=== XATO TOPILDI (build.log dan) ==="
             grep -iE "error:|undefined reference" ~/build.log | tail -n 30
             exit 1
@@ -198,6 +202,3 @@ jobs:
             --output ~/final/vbmeta_private_signed.img
 
           cd ~/final
-          tar -cf - Taoyao-680MHz-Kernel-AK3.zip boot_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
-          ls -lh ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
-
