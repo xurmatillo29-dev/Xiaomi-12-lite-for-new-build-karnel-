@@ -19,51 +19,41 @@ jobs:
             unzip zip xz-utils device-tree-compiler jq wget clang lld llvm binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
           mkdir -p ~/toolchain ~/kernel ~/anykernel ~/tools ~/work ~/keys ~/final
 
-      - name: 2. ZyCromerZ Clang (Latest) va Build vositalarini yuklash
+      - name: 2. Clang, AnyKernel3, AVBTool va MagiskBoot yuklash (gh CLI orqali)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          U1="https"
-          U2="://"
-          U3="github"
-          
-          # ZyCromerZ Clang oxirgi relizini API orqali topib yuklash
-          CLANG_URL=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "${U1}${U2}https://github.com" | jq -r '.assets[] | select(.name | test("Clang-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
-          if [ -n "$CLANG_URL" ] && [ "$CLANG_URL" != "null" ]; then
-            echo "Clang yuklanmoqda: $CLANG_URL"
-            curl -fsSL "$CLANG_URL" -o ~/toolchain/clang.tar.gz
-            tar -xzf ~/toolchain/clang.tar.gz -C ~/toolchain/
-            rm -f ~/toolchain/clang.tar.gz
-          else
-            echo "Zaxira tizim Clang ishlatiladi."
+          # ZyCromerZ Clang oxirgi relizini gh orqali yuklash
+          gh release download --repo ZyCromerZ/Clang --pattern "Clang-*.tar.gz" --dir ~/toolchain || true
+          if ls ~/toolchain/Clang-*.tar.gz 1> /dev/null 2>&1; then
+            tar -xzf ~/toolchain/Clang-*.tar.gz -C ~/toolchain/
+            rm -f ~/toolchain/Clang-*.tar.gz
           fi
 
-          # AnyKernel3 yuklash
-          git clone --depth=1 "${U1}${U2}${U3}.com/osm0sis/AnyKernel3.git" ~/anykernel
+          # AnyKernel3 klonlash
+          gh repo clone osm0sis/AnyKernel3 ~/anykernel -- --depth=1
 
-          # AVBTool va MagiskBoot yuklash
-          U_RAW="${U1}${U2}https://githubusercontent.com"
-          curl -fsSL "${U_RAW}/LineageOS/android_external_avb/lineage-21.0/avbtool.py" -o ~/tools/avbtool
+          # avbtool.py ni gh api orqali yuklash
+          gh api repos/LineageOS/android_external_avb/contents/avbtool.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          MAGISK_URL="${U1}${U2}${U3}.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
-          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
-          unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
+          # MagiskBoot yuklash
+          gh release download v28.1 --repo topjohnwu/Magisk --pattern "Magisk-v28.1.apk" --dir ~/tools
+          unzip -q ~/tools/Magisk-v28.1.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
 
       - name: 3. Taoyao (SM7325 - 5.4 QGKI) Kernel manba kodini yuklash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          U1="https"
-          U2="://"
-          U3="github"
-          for REPO_URL in \
-            "${U1}${U2}${U3}.com/LineageOS/android_kernel_xiaomi_sm7325.git" \
-            "${U1}${U2}${U3}.com/Evolution-X-Devices/kernel_xiaomi_sm7325.git" \
-            "${U1}${U2}${U3}.com/PixelOS-Devices/kernel_xiaomi_sm7325.git"; do
-            echo "Tekshirilmoqda: $REPO_URL"
-            if git ls-remote "$REPO_URL" >/dev/null 2>&1; then
-              git clone --depth=1 "$REPO_URL" ~/kernel/src
+          for REPO in \
+            "LineageOS/android_kernel_xiaomi_sm7325" \
+            "Evolution-X-Devices/kernel_xiaomi_sm7325" \
+            "PixelOS-Devices/kernel_xiaomi_sm7325"; do
+            echo "Tekshirilmoqda: $REPO"
+            if gh repo clone "$REPO" ~/kernel/src -- --depth=1 2>/dev/null; then
+              echo "Yuklandi: $REPO"
               break
             fi
           done
@@ -78,7 +68,7 @@ jobs:
         run: |
           cd ~/kernel/src
           cat << 'EOF' > ~/tools/apply_680mhz_oc.py
-          import glob, re, os
+          import glob, re
 
           for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
               with open(c_file, "r") as f:
