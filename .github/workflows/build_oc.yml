@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC (Kernel_DTB Fix + Signed)
+name: Build Taoyao 680MHz GPU OC (Safe DTS Node Patch)
 
 on:
   workflow_dispatch:
@@ -52,55 +52,80 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
 
-      - name: 4. Vendor_Boot (kernel_dtb) va DTBO ichida GPU ni 680 MHz ga o'tkazish
+      - name: 4. Faqat qcom,gpu-pwrlevels-2 ichidagi GPU chastotasini 680 MHz ga o'tkazish
         run: |
-          cat << 'EOF' > ~/tools/patch_dtb_binary.py
-          import sys, struct
+          cat << 'EOF' > ~/tools/patch_gpu_safe.py
+          import re, sys
 
-          FREQ_550 = struct.pack(">I", 550000000) # 0x20c85580
-          FREQ_490 = struct.pack(">I", 490000000) # 0x1d34d600
-          FREQ_680 = struct.pack(">I", 680000000) # 0x2887a200
+          for dts_path in sys.argv[1:]:
+              with open(dts_path, "r") as f:
+                  content = f.read()
 
-          for path in sys.argv[1:]:
-              with open(path, "rb") as f:
-                  data = f.read()
-              c550 = data.count(FREQ_550)
-              c490 = data.count(FREQ_490)
-              if c550 > 0 or c490 > 0:
-                  new_data = data.replace(FREQ_550, FREQ_680).replace(FREQ_490, FREQ_680)
-                  with open(path, "wb") as f:
-                      f.write(new_data)
-                  print(f"[SUCCESS PATCHED] {path}: 550MHz({c550} ta) va 490MHz({c490} ta) -> 680MHz (680000000 Hz)!")
+              if "qcom,gpu-pwrlevels-2" not in content:
+                  continue
+
+              # Faqat qcom,gpu-pwrlevels-2 blokini topib, uning ichidagi birinchi (eng yuqori) qcom,gpu-freq ni 680MHz (0x2887a200) qilish
+              # bus-freq va boshqa parametrlarga umuman tegilmaydi!
+              def patch_bin2(match):
+                  block = match.group(0)
+                  # 0x20c85580 (550MHz) ni faqat qcom,gpu-freq qatorida 0x2887a200 (680MHz) ga almashtirish
+                  new_block = re.sub(
+                      r'(qcom,gpu-freq\s*=\s*<)0x20c85580(>)',
+                      r'\g<1>0x2887a200\2',
+                      block
+                  )
+                  return new_block
+
+              new_content = re.sub(
+                  r'qcom,gpu-pwrlevels-2\s*\{.*?\n\s*\};',
+                  patch_bin2,
+                  content,
+                  flags=re.DOTALL
+              )
+
+              if new_content != content:
+                  with open(dts_path, "w") as f:
+                      f.write(new_content)
+                  print(f"[SAFE PATCHED] {dts_path}: Faqat qcom,gpu-pwrlevels-2 -> 680 MHz (0x2887a200) ga o'zgartirildi!")
           EOF
 
-          # A. VENDOR_BOOT ichidagi barcha fayllarni (dtb / kernel_dtb) ochish va patch qilish
+          # A. VENDOR_BOOT ichidagi kernel_dtb ni DTS ga ochish, patchlash va qayta DTB ga yig'ish
           mkdir -p ~/work/vboot_unpack
           cd ~/work/vboot_unpack
           ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
-          echo "=== Vendor_Boot ichidagi fayllar ==="
-          ls -lh
-          python3 ~/tools/patch_dtb_binary.py * | tee ~/work/patch_report.txt
+          if [ -f "kernel_dtb" ]; then
+            dtc -I dtb -O dts -o kernel_dtb.dts kernel_dtb 2>/dev/null
+            python3 ~/tools/patch_gpu_safe.py kernel_dtb.dts | tee ~/work/patch_report.txt
+            dtc -I dts -O dtb -o kernel_dtb kernel_dtb.dts 2>/dev/null
+            rm -f kernel_dtb.dts
+          fi
           ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/work/vendor_boot_680mhz.img
 
-          # B. DTBO ichidagi barcha DTB overlaylarni ochish va patch qilish
+          # B. DTBO ichidagi DTB overlaylarni DTS ga ochish, patchlash va qayta DTB ga yig'ish
           mkdir -p ~/work/dtbo_extract
           cd ~/work/dtbo_extract
           python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
-          python3 ~/tools/patch_dtb_binary.py dtb.* | tee -a ~/work/patch_report.txt
-
-          DTB_ARGS=$(ls dtb.* | sort -V | tr '\n' ' ')
+          for DTB in dtb.*; do
+            [ -e "$DTB" ] || continue
+            dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
+          done
+          python3 ~/tools/patch_gpu_safe.py *.dts | tee -a ~/work/patch_report.txt
+          DTB_ARGS=""
+          for DTB in $(ls dtb.* | grep -v "\.dts$" | sort -V); do
+            dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
+            DTB_ARGS="$DTB_ARGS ${DTB}.new"
+          done
           python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
 
-          echo "=== YAKUNIY GPU 680MHz PATCH HISOBOTI ==="
+          echo "=== XAVFSIZ GPU PATCH HISOBOTI ==="
           cat ~/work/patch_report.txt
 
       - name: 5. AVB Shaxsiy Kalit bilan imzolash va siqish
         run: |
-          cp ~/work/stock_boot.img ~/final/boot_signed.img
           cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          for PART in boot:boot_signed.img:stock_boot.img vendor_boot:vendor_boot_680mhz_signed.img:stock_vendor_boot.img dtbo:dtbo_680mhz_signed.img:stock_dtbo.img; do
+          for PART in vendor_boot:vendor_boot_680mhz_signed.img:stock_vendor_boot.img dtbo:dtbo_680mhz_signed.img:stock_dtbo.img; do
             P_NAME=$(echo $PART | cut -d: -f1)
             OUT_F=$(echo $PART | cut -d: -f2)
             ORIG_F=$(echo $PART | cut -d: -f3)
@@ -121,17 +146,17 @@ jobs:
             --output ~/final/vbmeta_private_signed.img
 
           cd ~/final
-          tar -cf - vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-Update-Only.tar.xz
-          ls -lh ~/final/Taoyao-680MHz-Update-Only.tar.xz
+          tar -cf - vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
+          ls -lh ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
 
       - name: 6. GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-v2-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC Fixed (Kernel_DTB) (#${{ github.run_number }})
+          tag_name: gpu-680mhz-safe-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC Safe DTS (#${{ github.run_number }})
           body: |
-            ### Yangilangan kichik paket (`Taoyao-680MHz-Update-Only.tar.xz` — ~25 MB):
-            `boot_b` ni qayta yuklash shart emas (sizda allaqachon imzolangan `boot_signed.img` yozilgan). Faqat **`vendor_boot_680mhz_signed.img`**, **`dtbo_680mhz_signed.img`** va **`vbmeta_private_signed.img`** ni yozasiz!
-          files: ~/final/Taoyao-680MHz-Update-Only.tar.xz
+            ### Xavfsiz DTS Patch (`Taoyao-680MHz-Safe-Patch.tar.xz` — ~4 MB):
+            Faqat `qcom,gpu-pwrlevels-2` tugunidagi `qcom,gpu-freq` qiymati `680 MHz` ga o'zgartirilgan (`bus-freq` va boshqa qurilma parametrlariga tegilmagan).
+          files: ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
