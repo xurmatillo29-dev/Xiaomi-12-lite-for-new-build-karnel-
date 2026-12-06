@@ -14,10 +14,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y device-tree-compiler python3 openssl zip unzip jq gh
-          mkdir -p ~/tools ~/work ~/keys ~/final
+          mkdir -p /home/runner/tools /home/runner/work /home/runner/keys /home/runner/final
 
-          # Vendor Boot (v3/v4) ichidan DTB ajratish va qayta yig'ish vositasi
-          cat << 'EOF' > ~/tools/vboot_dtb.py
+          cat << 'EOF' > /home/runner/tools/vboot_dtb.py
           import sys, struct, os
 
           def extract_dtb(vboot_path, out_dtb, meta_path):
@@ -100,45 +99,46 @@ jobs:
           elif sys.argv[1] == "repack":
               repack_dtb(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
           EOF
-          chmod +x ~/tools/vboot_dtb.py
+          chmod +x /home/runner/tools/vboot_dtb.py
 
       - name: 2. Repozitoriy v1 relizidan vendor_boot, boot va dtbo ni yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_NAME: ${{ github.repository }}
         run: |
-          gh release download v1 --repo "$REPO_NAME" --dir ~/work/
+          gh release download v1 --repo "$REPO_NAME" --dir /home/runner/work/
 
-          VBOOT_FILE=$(ls ~/work/*vendor_boot*.img 2>/dev/null | head -n 1)
-          BOOT_FILE=$(ls ~/work/*boot*.img 2>/dev/null | grep -v "vendor_boot" | head -n 1)
-          DTBO_FILE=$(ls ~/work/*dtbo*.img 2>/dev/null | head -n 1)
+          VBOOT_FILE=$(ls /home/runner/work/*vendor_boot*.img 2>/dev/null | head -n 1)
+          BOOT_FILE=$(ls /home/runner/work/*boot*.img 2>/dev/null | grep -v "vendor_boot" | head -n 1)
+          DTBO_FILE=$(ls /home/runner/work/*dtbo*.img 2>/dev/null | head -n 1)
 
           if [ -z "$VBOOT_FILE" ]; then
             echo "XATO: v1 relizida vendor_boot fayli topilmadi!"
             exit 1
           fi
 
-          mv "$VBOOT_FILE" ~/work/stock_vendor_boot.img
-          [ -n "$BOOT_FILE" ] && mv "$BOOT_FILE" ~/work/stock_boot.img
-          [ -n "$DTBO_FILE" ] && mv "$DTBO_FILE" ~/work/stock_dtbo.img
-          ls -lh ~/work/
+          mv "$VBOOT_FILE" /home/runner/work/stock_vendor_boot.img
+          [ -n "$BOOT_FILE" ] && mv "$BOOT_FILE" /home/runner/work/stock_boot.img
+          [ -n "$DTBO_FILE" ] && mv "$DTBO_FILE" /home/runner/work/stock_dtbo.img
+          ls -lh /home/runner/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
         run: |
-          cd ~/keys
+          cd /home/runner/keys
           openssl genrsa -out avb_private_key.pem 4096
           openssl rsa -in avb_private_key.pem -pubout -out avb_public_key.pem
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
-          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.pem releasekey.x509.pem releasekey.pk8
+          zip -q /home/runner/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.pem releasekey.x509.pem releasekey.pk8
+          ls -lh /home/runner/keys/
 
       - name: 4. Vendor_Boot ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
         run: |
-          mkdir -p ~/work/vb_extract
-          cd ~/work/vb_extract
+          mkdir -p /home/runner/work/vb_extract
+          cd /home/runner/work/vb_extract
 
-          python3 ~/tools/vboot_dtb.py extract ~/work/stock_vendor_boot.img dtb.bin vb.meta
+          python3 /home/runner/tools/vboot_dtb.py extract /home/runner/work/stock_vendor_boot.img dtb.bin vb.meta
 
           python3 -c '
           with open("dtb.bin", "rb") as f:
@@ -159,7 +159,7 @@ jobs:
                   out.write(blob[start:end])
           '
 
-          cat << 'EOF' > ~/tools/patch_gpu_680.py
+          cat << 'EOF' > /home/runner/tools/patch_gpu_680.py
           import re, glob
 
           found = False
@@ -200,7 +200,7 @@ jobs:
             dtc -I dtb -O dts -o "${DTB%.dtb}.dts" "$DTB" 2>/dev/null
           done
 
-          python3 ~/tools/patch_gpu_680.py
+          python3 /home/runner/tools/patch_gpu_680.py
 
           > new_dtb.bin
           for DTS in $(ls sub_dtb_*.dts | sort -V); do
@@ -208,11 +208,11 @@ jobs:
             cat "${DTS%.dts}.new.dtb" >> new_dtb.bin
           done
 
-          python3 ~/tools/vboot_dtb.py repack ~/work/stock_vendor_boot.img new_dtb.bin ~/work/vendor_boot_680mhz.img vb.meta
+          python3 /home/runner/tools/vboot_dtb.py repack /home/runner/work/stock_vendor_boot.img new_dtb.bin /home/runner/work/vendor_boot_680mhz.img vb.meta
 
       - name: 5. Tayyor fayllarni jamlash va VBMeta + Imzolarni yaratish
         run: |
-          cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
+          cp /home/runner/work/vendor_boot_680mhz.img /home/runner/final/vendor_boot_680mhz_signed.img
 
           python3 -c '
           import struct
@@ -230,9 +230,9 @@ jobs:
           print("VBMeta muvaffaqiyatli yaratildi!")
           '
 
-          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/vendor_boot_680mhz.sig ~/final/vendor_boot_680mhz_signed.img
-          zip -q ~/final/Taoyao-Private-Signing-Keys.zip ~/final/vendor_boot_680mhz.sig
-          ls -lh ~/final/
+          openssl dgst -sha256 -sign /home/runner/keys/avb_private_key.pem -out /home/runner/final/vendor_boot_680mhz.sig /home/runner/final/vendor_boot_680mhz_signed.img
+          zip -q /home/runner/final/Taoyao-Private-Signing-Keys.zip /home/runner/final/vendor_boot_680mhz.sig
+          ls -lh /home/runner/final/
 
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
@@ -241,7 +241,3 @@ jobs:
           name: Taoyao 680MHz GPU OC (Vendor_Boot) (#${{ github.run_number }})
           body: |
             ### Tayyor fayllar:
-            1. `vendor_boot_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock (DTB patch qilingan)
-            2. `vbmeta_private_signed.img` — Verifikatsiyani o'chiruvchi VBMeta (`flags=3`)
-            3. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar va raqamli imzo
-          files: |
