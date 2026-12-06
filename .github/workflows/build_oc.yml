@@ -23,46 +23,45 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # ZyCromerZ Clang oxirgi relizini gh orqali yuklash
           gh release download --repo ZyCromerZ/Clang --pattern "Clang-*.tar.gz" --dir ~/toolchain || true
           if ls ~/toolchain/Clang-*.tar.gz 1> /dev/null 2>&1; then
             tar -xzf ~/toolchain/Clang-*.tar.gz -C ~/toolchain/
             rm -f ~/toolchain/Clang-*.tar.gz
           fi
 
-          # AnyKernel3 klonlash
           gh repo clone osm0sis/AnyKernel3 ~/anykernel -- --depth=1
 
-          # avbtool.py ni gh api orqali yuklash
           gh api repos/LineageOS/android_external_avb/contents/avbtool.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          # MagiskBoot yuklash
           gh release download v28.1 --repo topjohnwu/Magisk --pattern "Magisk-v28.1.apk" --dir ~/tools
           unzip -q ~/tools/Magisk-v28.1.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
 
-      - name: 3. Taoyao (SM7325 - 5.4 QGKI) Kernel manba kodini yuklash
+      - name: 3. Taoyao (SM7325 - 5.4 QGKI) Kernel manba kodini avtomatik topish va yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for REPO in \
-            "LineageOS/android_kernel_xiaomi_sm7325" \
-            "Evolution-X-Devices/kernel_xiaomi_sm7325" \
-            "PixelOS-Devices/kernel_xiaomi_sm7325"; do
+          # GitHub dan taoyao va sm7325 kernel manbalarini qidirish
+          CANDIDATES=$(gh search repos "kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName'; gh search repos "kernel_xiaomi_taoyao" --limit 10 --json fullName -q '.[].fullName'; gh search repos "android_kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName')
+
+          for REPO in $CANDIDATES; do
             echo "Tekshirilmoqda: $REPO"
+            rm -rf ~/kernel/src
             if gh repo clone "$REPO" ~/kernel/src -- --depth=1 2>/dev/null; then
-              echo "Yuklandi: $REPO"
-              break
+              if [ -f ~/kernel/src/Makefile ] && [ -d ~/kernel/src/drivers/clk/qcom ]; then
+                echo "MUVAFFAQIYATLI TOPILDI VA YUKLANDI: $REPO"
+                break
+              fi
             fi
           done
 
-          if [ ! -d ~/kernel/src ]; then
-            echo "XATO: SM7325 kernel manba kodi topilmadi!"
+          if [ ! -f ~/kernel/src/Makefile ]; then
+            echo "XATO: Mos keluvchi kernel manba kodi topilmadi!"
             exit 1
           fi
-          ls -la ~/kernel/src
+          head -n 5 ~/kernel/src/Makefile
 
       - name: 4. C-kod (gpucc) va Device Tree ichida 680 MHz GPU Overclock patchini qo‘llash
         run: |
