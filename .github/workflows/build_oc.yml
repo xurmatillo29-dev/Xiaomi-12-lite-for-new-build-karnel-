@@ -64,14 +64,27 @@ jobs:
             exit 1
           fi
 
-      - name: 4. Vermagic + 660MHz GPU OC + Maqsadli TURBO_L1 Kuchlanish Patch
+      - name: 4. Vermagic + 660MHz GPU OC + Maqsadli TURBO_L1 Kuchlanish + Header Tuzatish
         run: |
           cd ~/kernel/src
 
+          # A. Yadro versiyasini (vermagic) telefondagi zavod .ko modullariga 100% moslash
           sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 259/' Makefile
           sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
 
+          # B. Makefile va Header yo'llarini tuzatish
           find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
+
+          # rpmh_master_stat.h headerini topish va drivers/soc/qcom/ ichiga nusxalash
+          HEADER_PATH=$(find . -name "rpmh_master_stat.h" | head -n 1)
+          if [ -n "$HEADER_PATH" ]; then
+            echo "Header topildi: $HEADER_PATH"
+            cp -f "$HEADER_PATH" drivers/soc/qcom/
+            cp -f "$HEADER_PATH" include/soc/qcom/ 2>/dev/null || true
+          else
+            echo "Header topilmadi, stub yaratilmoqda..."
+            touch drivers/soc/qcom/rpmh_master_stat.h
+          fi
           [ -f drivers/soc/qcom/Makefile ] && sed -i '1i ccflags-y += -I$(srctree)/drivers/soc/qcom' drivers/soc/qcom/Makefile
 
           cat << 'EOF' > ~/tools/apply_patches.py
@@ -79,6 +92,7 @@ jobs:
 
           TARGET_FREQ = "660000000"
 
+          # 1. C-kod ichidagi GPU Clock Controller (gpucc) ga 660 MHz PLL qo'shish
           for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
               with open(c_file, "r") as f:
                   txt = f.read()
@@ -94,6 +108,7 @@ jobs:
                           f.write(new_txt)
                       print(f"[C-CODE PATCHED] {c_file}: {TARGET_FREQ} Hz PLL qo'shildi!")
 
+          # 2. Device Tree (*.dtsi) ichida FAQAT 550MHz blokini 660MHz va TURBO_L1 ga o'tkazish
           for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
               with open(dts_file, "r", errors="ignore") as f:
                   txt = f.read()
@@ -119,6 +134,7 @@ jobs:
                           f.write(new_txt)
                       print(f"[DTS + VOLTAGE PATCHED] {dts_file}: 660 MHz + TURBO_L1 kuchlanish sozlandi!")
 
+          # 3. Linux 5.4.260+ pm_qos -> cpu_latency_qos API moslashuvi
           for src_file in glob.glob("drivers/**/*.c", recursive=True):
               with open(src_file, "r", errors="ignore") as f:
                   txt = f.read()
@@ -169,6 +185,7 @@ jobs:
             exit 1
           fi
 
+          # DTB va DTBO fayllarini jamlash
           find out/arch/arm64/boot/dts -name "*.dtb" -exec cat {} + > ~/work/dtb
           DTBO_FILES=$(find out/arch/arm64/boot/dts -name "*taoyao*.dtbo" -o -name "*yupik*.dtbo")
           if [ -n "$DTBO_FILES" ]; then
@@ -185,18 +202,3 @@ jobs:
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-OC-Private-Key/"
-          openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
-          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
-
-          cd ~/anykernel
-          rm -rf .git README.md
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' anykernel.sh
-
-          cp ~/kernel/src/out/arch/arm64/boot/Image ~/anykernel/
-          [ -f ~/kernel/src/out/arch/arm64/boot/Image.gz ] && cp ~/kernel/src/out/arch/arm64/boot/Image.gz ~/anykernel/
-          [ -s ~/work/dtb ] && cp ~/work/dtb ~/anykernel/
-          [ -f ~/final/dtbo_660mhz.img ] && cp ~/final/dtbo_660mhz.img ~/anykernel/dtbo
-          zip -r9 ~/final/Taoyao-660MHz-Kernel-AK3.zip *
-
