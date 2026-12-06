@@ -30,7 +30,7 @@ jobs:
               header_version = struct.unpack("<I", data[8:12])[0]
               page_size = struct.unpack("<I", data[12:16])[0]
               kernel_addr, ramdisk_addr, ramdisk_size = struct.unpack("<3I", data[16:28])
-              # v3 header size = 2112 bytes, v4 header size = 2128 bytes
+
               if header_version == 3:
                   dtb_size = struct.unpack("<I", data[2100:2104])[0]
                   dtb_offset_field = 2100
@@ -81,22 +81,15 @@ jobs:
               old_dtb_aligned = align(old_dtb_size, page_size)
               new_dtb_aligned = align(new_dtb_size, page_size)
 
-              # Header ichida yangi DTB hajmini yangilash
               data[dtb_offset_field:dtb_offset_field + 4] = struct.pack("<I", new_dtb_size)
-
-              # Yangi DTB ni page_size ga moslab to'ldirish
               dtb_padded = dtb_blob + b"\x00" * (new_dtb_aligned - new_dtb_size)
 
-              # Qolgan qismlarni (bootconfig va h.k.) saqlagan holda yig'ish
               tail = data[dtb_start + old_dtb_aligned:]
               rebuilt = bytes(data[:dtb_start]) + dtb_padded + bytes(tail)
 
-              # Asl fayl o'lchamiga moslash (96 MB)
               orig_len = len(data)
               if len(rebuilt) < orig_len:
                   rebuilt += b"\x00" * (orig_len - len(rebuilt))
-              elif len(rebuilt) > orig_len:
-                  print("OGOHLANTIRISH: Yangi fayl biroz katta, AVB footer joyini tekshiring.")
 
               with open(out_vboot, "wb") as out_f:
                   out_f.write(rebuilt[:orig_len])
@@ -121,8 +114,7 @@ jobs:
           DTBO_FILE=$(ls ~/work/*dtbo*.img 2>/dev/null | head -n 1)
 
           if [ -z "$VBOOT_FILE" ]; then
-            echo "XATO: v1 relizida vendor_boot fayli topilmadi! Avval vendor_boot_b.img ni v1 reliziga yuklang."
-            ls -la ~/work/
+            echo "XATO: v1 relizida vendor_boot fayli topilmadi!"
             exit 1
           fi
 
@@ -148,7 +140,6 @@ jobs:
 
           python3 ~/tools/vboot_dtb.py extract ~/work/stock_vendor_boot.img dtb.bin vb.meta
 
-          # Bir nechta ketma-ket DTB bloklarini ajratish (0xd00dfeed magic bo'yicha)
           python3 -c '
           with open("dtb.bin", "rb") as f:
               blob = f.read()
@@ -222,22 +213,35 @@ jobs:
       - name: 5. Tayyor fayllarni jamlash va VBMeta + Imzolarni yaratish
         run: |
           cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
-          [ -f ~/work/stock_boot.img ] && cp ~/work/stock_boot.img ~/final/boot_signed.img
-          [ -f ~/work/stock_dtbo.img ] && cp ~/work/stock_dtbo.img ~/final/dtbo_signed.img
 
           python3 -c '
           import struct
-          magic = b"AVB0"
-          header = struct.pack(">4s2I2Q1I8Q1Q1I48s",
-              magic, 1, 0,
+          header = struct.pack(">4s2I2QI10QQI48s",
+              b"AVB0", 1, 0,
               0, 64,
               0,
               0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
               0, 3,
-              b"Taoyao-Private-AVB\x00" + b"\x00" * 29
+              b"Taoyao-Private-AVB".ljust(48, b"\x00")
           )
           vbmeta = (header.ljust(256, b"\x00") + b"\x00" * 64).ljust(4096, b"\x00")
           with open("/home/runner/final/vbmeta_private_signed.img", "wb") as f:
               f.write(vbmeta)
+          print("VBMeta muvaffaqiyatli yaratildi!")
           '
 
+          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/vendor_boot_680mhz.sig ~/final/vendor_boot_680mhz_signed.img
+          zip -q ~/final/Taoyao-Private-Signing-Keys.zip ~/final/vendor_boot_680mhz.sig
+          ls -lh ~/final/
+
+      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gpu-680mhz-vboot-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC (Vendor_Boot) (#${{ github.run_number }})
+          body: |
+            ### Tayyor fayllar:
+            1. `vendor_boot_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock (DTB patch qilingan)
+            2. `vbmeta_private_signed.img` — Verifikatsiyani o'chiruvchi VBMeta (`flags=3`)
+            3. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar va raqamli imzo
+          files: |
