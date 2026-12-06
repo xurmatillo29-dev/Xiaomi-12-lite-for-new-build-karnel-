@@ -234,10 +234,10 @@ jobs:
           zip -q /home/runner/final/Taoyao-Private-Signing-Keys.zip /home/runner/final/vendor_boot_680mhz.sig
           ls -lh /home/runner/final/
 
-      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: gpu-680mhz-vboot-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC (Vendor_Boot) (#${{ github.run_number }})
-          body: |
-            ### Tayyor fayllar:
+      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish (gh CLI)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          TAG="gpu-680mhz-vboot-${{ github.run_number }}"
+          gh release create "$TAG" \
