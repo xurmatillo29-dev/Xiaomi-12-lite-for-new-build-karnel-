@@ -1,4 +1,4 @@
-name: Taoyao 680MHz GPU OC v3
+name: Taoyao 680MHz GPU OC v4
 
 on:
   workflow_dispatch:
@@ -13,14 +13,27 @@ jobs:
       - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, Python)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget git
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget gh
           mkdir -p ~/tools ~/work ~/keys ~/final
 
           python3 -c '
-          import urllib.request
+          import urllib.request, time
           h = "https" + "://" + "https://githubusercontent.com"
-          urllib.request.urlretrieve(h + "LineageOS/android_external_avb/lineage-21.0/avbtool.py", "/home/runner/tools/avbtool")
-          urllib.request.urlretrieve(h + "LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py", "/home/runner/tools/mkdtboimg.py")
+          files = {
+              "avbtool": h + "LineageOS/android_external_avb/lineage-21.0/avbtool.py",
+              "mkdtboimg.py": h + "LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py"
+          }
+          for name, url in files.items():
+              for attempt in range(5):
+                  try:
+                      urllib.request.urlretrieve(url, "/home/runner/tools/" + name)
+                      print("Yuklandi:", name)
+                      break
+                  except Exception as e:
+                      print(f"Urinish {attempt+1} xato berdi: {e}")
+                      time.sleep(3)
+              else:
+                  exit(1)
           '
           chmod +x ~/tools/avbtool ~/tools/mkdtboimg.py
           ls -lh ~/tools/
@@ -30,28 +43,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_NAME: ${{ github.repository }}
         run: |
-          python3 -c '
-          import os, json, urllib.request, re
+          gh release download v1 --repo "$REPO_NAME" --dir ~/work/
 
-          token = os.environ["GH_TOKEN"]
-          repo = os.environ["REPO_NAME"]
-          api_url = "https" + "://" + "https://github.com" + repo + "/releases/tags/v1"
+          BOOT_FILE=$(ls ~/work/*boot*.img 2>/dev/null | head -n 1)
+          DTBO_FILE=$(ls ~/work/*dtbo*.img 2>/dev/null | head -n 1)
 
-          req = urllib.request.Request(api_url, headers={"Authorization": "token " + token, "User-Agent": "Mozilla/5.0"})
-          with urllib.request.urlopen(req) as resp:
-              data = json.loads(resp.read().decode())
+          if [ -z "$BOOT_FILE" ] || [ -z "$DTBO_FILE" ]; then
+            echo "XATO: v1 relizida boot yoki dtbo fayli topilmadi!"
+            ls -la ~/work/
+            exit 1
+          fi
 
-          assets = data.get("assets", [])
-          boot_url = next((a["browser_download_url"] for a in assets if re.match(r"boot.*\.img$", a["name"])), None)
-          dtbo_url = next((a["browser_download_url"] for a in assets if re.match(r"dtbo.*\.img$", a["name"])), None)
-
-          if not boot_url or not dtbo_url:
-              print("XATO: v1 relizida boot yoki dtbo fayli topilmadi!")
-              exit(1)
-
-          urllib.request.urlretrieve(boot_url, "/home/runner/work/stock_boot.img")
-          urllib.request.urlretrieve(dtbo_url, "/home/runner/work/stock_dtbo.img")
-          '
+          mv "$BOOT_FILE" ~/work/stock_boot.img
+          mv "$DTBO_FILE" ~/work/stock_dtbo.img
           ls -lh ~/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
@@ -161,7 +165,7 @@ jobs:
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-v3-${{ github.run_number }}
+          tag_name: gpu-680mhz-v4-${{ github.run_number }}
           name: Taoyao 680MHz GPU OC + AVB Chain Signed (#${{ github.run_number }})
           body: |
             ### Haqiqiy AVB Chain of Trust bilan imzolangan fayllar:
