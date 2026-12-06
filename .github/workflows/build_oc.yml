@@ -1,201 +1,72 @@
-name: Build Taoyao 5.4.259-QGKI 660MHz GPU OC (Fixed DTB/DTBO + Voltage + Vermagic)
-
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    runs-on: ubuntu-22.04
-    steps:
-      - name: 1. Diskda joy bo‘shatish va Kompilyatsiya vositalarini o‘rnatish
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update -qq
-          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf \
-            libelf-dev libncurses5-dev libssl-dev libxml2 lz4 openssl python3 python3-pip \
-            unzip zip xz-utils device-tree-compiler jq wget clang lld llvm binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
-          mkdir -p ~/toolchain ~/kernel ~/anykernel ~/tools ~/work ~/keys ~/final
-
-      - name: 2. Clang, AnyKernel3, AVBTool, MKDTBOIMG va MagiskBoot yuklash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release download --repo ZyCromerZ/Clang --pattern "Clang-*.tar.gz" --dir ~/toolchain || true
-          if ls ~/toolchain/Clang-*.tar.gz 1> /dev/null 2>&1; then
-            tar -xzf ~/toolchain/Clang-*.tar.gz -C ~/toolchain/
-            rm -f ~/toolchain/Clang-*.tar.gz
-          fi
-
-          gh repo clone osm0sis/AnyKernel3 ~/anykernel -- --depth=1
-
-          gh api repos/LineageOS/android_external_avb/contents/avbtool.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/avbtool
-          chmod +x ~/tools/avbtool
-
-          gh api repos/LineageOS/android_system_libufdt/contents/utils/src/mkdtboimg.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/mkdtboimg.py
-          chmod +x ~/tools/mkdtboimg.py
-
-          gh release download v28.1 --repo topjohnwu/Magisk --pattern "Magisk-v28.1.apk" --dir ~/tools
-          unzip -q ~/tools/Magisk-v28.1.apk lib/x86_64/libmagiskboot.so -d ~/tools/
-          mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
-          chmod +x ~/tools/magiskboot
-
-      - name: 3. Tasdiqlangan SM7325 (5.4 QGKI) Kernel manba kodini yuklash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          CANDIDATES=$(gh search repos "android_kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName'; gh search repos "kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName')
-
-          for REPO in $CANDIDATES; do
-            echo "Tekshirilmoqda: $REPO"
-            rm -rf ~/kernel/src
-            if gh repo clone "$REPO" ~/kernel/src -- --depth=1 2>/dev/null; then
-              if [ -f ~/kernel/src/arch/arm64/configs/vendor/xiaomi-qgki_defconfig ]; then
-                echo "MUVAFFAQIYATLI TOPILDI VA YUKLANDI: $REPO"
-                break
-              fi
-            fi
-          done
-
-          if [ ! -f ~/kernel/src/Makefile ]; then
-            echo "XATO: Mos keluvchi kernel manba kodi topilmadi!"
-            exit 1
-          fi
-
-      - name: 4. Vermagic + 660MHz GPU OC + Maqsadli TURBO_L1 Kuchlanish Patch
-        run: |
-          cd ~/kernel/src
-
-          # A. Yadro versiyasini (vermagic) telefondagi zavod .ko modullariga 100% moslash
-          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 259/' Makefile
-          sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
-
-          # B. Makefile va Header yo'llarini tuzatish
-          find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
-          [ -f drivers/soc/qcom/Makefile ] && sed -i '1i ccflags-y += -I$(srctree)/drivers/soc/qcom' drivers/soc/qcom/Makefile
-
-          cat << 'EOF' > ~/tools/apply_patches.py
-          import glob, re
-
-          TARGET_FREQ = "660000000"
-
-          # 1. C-kod ichidagi GPU Clock Controller (gpucc) ga 660 MHz PLL qo'shish
-          for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
-              with open(c_file, "r") as f:
-                  txt = f.read()
-              if ("550000000" in txt or "812000000" in txt) and TARGET_FREQ not in txt:
-                  new_txt = re.sub(
-                      r'(\{\s*(?:550000000|812000000)[^\n]*\n)',
-                      rf'\1\t{{ {TARGET_FREQ}, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 }},\n',
-                      txt,
-                      count=2
-                  )
-                  if new_txt != txt:
-                      with open(c_file, "w") as f:
-                          f.write(new_txt)
-                      print(f"[C-CODE PATCHED] {c_file}: {TARGET_FREQ} Hz PLL qo'shildi!")
-
-          # 2. Device Tree (*.dtsi) ichida FAQAT 550MHz blokini 660MHz va TURBO_L1 ga o'tkazish
-          for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
-              with open(dts_file, "r", errors="ignore") as f:
-                  txt = f.read()
-              if "550000000" in txt and "qcom,gpu-freq" in txt:
-                  # 550000000 atrofidagi blok ichidagi kuchlanishni TURBO_L1 ga o'zgartirish
-                  def upgrade_550_block(match):
-                      block = match.group(0)
-                      block = block.replace("550000000", TARGET_FREQ)
-                      block = re.sub(r'RPMH_REGULATOR_LEVEL_(?:SVS_L1|NOM|NOM_L1|TURBO)', 'RPMH_REGULATOR_LEVEL_TURBO_L1', block)
-                      return block
-
-                  new_txt = re.sub(
-                      r'\{[^{}]*qcom,gpu-freq\s*=\s*<550000000>[^{}]*\}',
-                      upgrade_550_block,
-                      txt
-                  )
-                  # Agar alohida satrda bo'lsa, chastotani almashtirish
-                  new_txt = re.sub(
-                      r'(qcom,gpu-freq\s*=\s*<)550000000(>)',
-                      rf'\g<1>{TARGET_FREQ}\2',
-                      new_txt
-                  )
-                  if new_txt != txt:
-                      with open(dts_file, "w") as f:
-                          f.write(new_txt)
-                      print(f"[DTS + VOLTAGE PATCHED] {dts_file}: 660 MHz + TURBO_L1 kuchlanish sozlandi!")
-
-          # 3. Linux 5.4.260+ pm_qos -> cpu_latency_qos API moslashuvi
-          for src_file in glob.glob("drivers/**/*.c", recursive=True):
-              with open(src_file, "r", errors="ignore") as f:
-                  txt = f.read()
-              if "pm_qos_add_request" in txt or "PM_QOS_CPU_DMA_LATENCY" in txt:
-                  new_txt = txt.replace("pm_qos_add_request(", "cpu_latency_qos_add_request(")
-                  new_txt = new_txt.replace("pm_qos_update_request(", "cpu_latency_qos_update_request(")
-                  new_txt = new_txt.replace("pm_qos_remove_request(", "cpu_latency_qos_remove_request(")
-                  new_txt = re.sub(r',\s*PM_QOS_CPU_DMA_LATENCY', '', new_txt)
-                  if new_txt != txt:
-                      with open(src_file, "w") as f:
-                          f.write(new_txt)
-                      print(f"[API FIXED] {src_file}: cpu_latency_qos ga moslandi!")
-          EOF
-
-          python3 ~/tools/apply_patches.py
-
-      - name: 5. Kernel, DTB va DTBO kompilyatsiya qilish (5.4.259-qgki-g3f93a37ac321)
-        run: |
-          cd ~/kernel/src
-          [ -d "$HOME/toolchain/bin" ] && export PATH="$HOME/toolchain/bin:$PATH"
-          export ARCH=arm64
-          export SUBARCH=arm64
-
-          CONFIGS="vendor/xiaomi-qgki_defconfig"
-          [ -f "arch/arm64/configs/vendor/lahaina_QGKI.config" ] && CONFIGS="$CONFIGS vendor/lahaina_QGKI.config"
-          [ -f "arch/arm64/configs/vendor/xiaomi_QGKI.config" ] && CONFIGS="$CONFIGS vendor/xiaomi_QGKI.config"
-          TAOYAO_CFG=$(find arch/arm64/configs -type f -name "*taoyao*.config" | head -n 1 | sed 's|arch/arm64/configs/||')
-          [ -n "$TAOYAO_CFG" ] && CONFIGS="$CONFIGS $TAOYAO_CFG"
-
-          echo "Ishlatiladigan konfiguratsiyalar: $CONFIGS"
-          make O=out ARCH=arm64 $CONFIGS
-
-          ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-g3f93a37ac321"
-          ./scripts/config --file out/.config -d LOCALVERSION_AUTO -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d WERROR -d CONFIG_DYNAMIC_DEBUG
-          make O=out ARCH=arm64 olddefconfig
-
-          SRC_DIR=$(pwd)
-          if ! make -j$(nproc --all) O=out ARCH=arm64 \
-            CC=clang \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            KCFLAGS="-Wno-error -Wno-incompatible-pointer-types -Wno-return-type -I${SRC_DIR}/drivers/soc/qcom -I${SRC_DIR}/drivers/clk/qcom" > ~/build.log 2>&1; then
-            echo "=== XATO TOPILDI (build.log dan) ==="
-            grep -iE "error:|undefined reference" ~/build.log | tail -n 30
-            exit 1
-          fi
-
-          # DTB va DTBO fayllarini jamlash
-          find out/arch/arm64/boot/dts -name "*.dtb" -exec cat {} + > ~/work/dtb
-          DTBO_FILES=$(find out/arch/arm64/boot/dts -name "*taoyao*.dtbo" -o -name "*yupik*.dtbo")
-          if [ -n "$DTBO_FILES" ]; then
-            python3 ~/tools/mkdtboimg.py create ~/final/dtbo_660mhz.img --page_size=4096 $DTBO_FILES
-          fi
-
-          ls -lh out/arch/arm64/boot/ ~/final/
-
-      - name: 6. Shaxsiy Kalit bilan AnyKernel3.zip va Imzolangan IMG fayllarni yaratish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cd ~/keys
-          openssl genrsa -out avb_private_key.pem 4096
-          python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-OC-Private-Key/"
-          openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
-          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
-
           # AnyKernel3.zip tayyorlash (Image + dtb + dtbo)
           cd ~/anykernel
           rm -rf .git README.md
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' anykernel.sh
+
+          cp ~/kernel/src/out/arch/arm64/boot/Image ~/anykernel/
+          [ -f ~/kernel/src/out/arch/arm64/boot/Image.gz ] && cp ~/kernel/src/out/arch/arm64/boot/Image.gz ~/anykernel/
+          [ -s ~/work/dtb ] && cp ~/work/dtb ~/anykernel/
+          [ -f ~/final/dtbo_660mhz.img ] && cp ~/final/dtbo_660mhz.img ~/anykernel/dtbo
+          zip -r9 ~/final/Taoyao-660MHz-Kernel-AK3.zip *
+
+          # Stock boot va vendor_boot ichiga yangi Image + dtb joylab AVB imzolash
+          gh release download v1 --repo "${{ github.repository }}" --pattern "*.img" --dir ~/work
+          mv ~/work/boot*.img ~/work/stock_boot.img
+          mv ~/work/vendor_boot*.img ~/work/stock_vendor_boot.img
+          mv ~/work/dtbo*.img ~/work/stock_dtbo.img
+
+          mkdir -p ~/work/boot_unpack && cd ~/work/boot_unpack
+          ~/tools/magiskboot unpack ~/work/stock_boot.img
+          cp ~/kernel/src/out/arch/arm64/boot/Image ~/work/boot_unpack/kernel
+          ~/tools/magiskboot repack ~/work/stock_boot.img ~/final/boot_660mhz_signed.img
+
+          if [ -s ~/work/dtb ]; then
+            mkdir -p ~/work/vboot_unpack && cd ~/work/vboot_unpack
+            ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
+            cp ~/work/dtb ~/work/vboot_unpack/dtb
+            [ -f ~/work/vboot_unpack/kernel_dtb ] && cp ~/work/dtb ~/work/vboot_unpack/kernel_dtb
+            ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/final/vendor_boot_660mhz_signed.img
+          fi
+
+          # AVB Shaxsiy kalit bilan imzolash
+          for ITEM in boot:boot_660mhz_signed.img:stock_boot.img vendor_boot:vendor_boot_660mhz_signed.img:stock_vendor_boot.img dtbo:dtbo_660mhz.img:stock_dtbo.img; do
+            P_NAME=$(echo $ITEM | cut -d: -f1)
+            F_NEW=$(echo $ITEM | cut -d: -f2)
+            F_ORIG=$(echo $ITEM | cut -d: -f3)
+            if [ -f ~/final/$F_NEW ]; then
+              python3 ~/tools/avbtool erase_footer --image ~/final/$F_NEW 2>/dev/null || true
+              python3 ~/tools/avbtool add_hash_footer \
+                --image ~/final/$F_NEW \
+                --partition_name $P_NAME \
+                --partition_size $(stat -c%s ~/work/$F_ORIG) \
+                --key ~/keys/avb_private_key.pem \
+                --algorithm SHA256_RSA4096
+            fi
+          done
+
+          python3 ~/tools/avbtool make_vbmeta_image \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096 \
+            --flag 2 \
+            --padding_size 4096 \
+            --output ~/final/vbmeta_private_signed.img
+
+          cd ~/final
+          tar -cf - *.zip *_signed.img dtbo_660mhz.img 2>/dev/null | xz -9e -T0 > ~/final/Taoyao-660MHz-Full-Signed-Pack.tar.xz
+          ls -lh ~/final/Taoyao-660MHz-Full-Signed-Pack.tar.xz
+
+      - name: 7. GitHub Releases ga chiqarish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kernel-660mhz-full-${{ github.run_number }}
+          name: Taoyao 5.4.259-QGKI 660MHz GPU OC (DTB + DTBO + TURBO_L1) (#${{ github.run_number }})
+          body: |
+            ### Tayyor 660 MHz GPU OC To'liq Paket (`Taoyao-660MHz-Full-Signed-Pack.tar.xz`):
+            - **Image + DTB + DTBO sinxronlangan** (`TURBO_L1` kuchlanish bilan).
+            - **Vermagic moslangan:** `5.4.259-qgki-g3f93a37ac321`.
+            - **O'rnatish:** **Kernel Flasher** ilovasida **`Taoyao-660MHz-Kernel-AK3.zip`** faylini flash qiling (avval `Stock_Backup` tayyor tursin).
+          files: ~/final/Taoyao-660MHz-Full-Signed-Pack.tar.xz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
