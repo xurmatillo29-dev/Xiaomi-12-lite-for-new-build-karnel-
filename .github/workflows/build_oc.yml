@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC + Private Signing Keys
+name: Build Taoyao 680MHz GPU OC + Real AVB Chain Signing
 
 on:
   workflow_dispatch:
@@ -10,10 +10,10 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, Python)
+      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, Python)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget
           mkdir -p ~/tools ~/work ~/keys ~/final
 
           curl -fsSL "https://githubusercontent.com" -o ~/tools/avbtool
@@ -21,12 +21,6 @@ jobs:
 
           curl -fsSL "https://githubusercontent.com" -o ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
-
-          MAGISK_URL=$(curl -s "https://github.com" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
-          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
-          unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
-          mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
-          chmod +x ~/tools/magiskboot
 
       - name: 2. Repozitoriy v1 relizidan boot.img va dtbo.img ni yuklash
         env:
@@ -47,7 +41,7 @@ jobs:
           curl -fsSL "$DTBO_URL" -o ~/work/stock_dtbo.img
           ls -lh ~/work/
 
-      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
+      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
         run: |
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
@@ -57,11 +51,10 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
-          ls -lh ~/keys/
 
       - name: 4. DTBO ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
         run: |
-          mkdir -p ~/work/dtbo_extract ~/work/dts
+          mkdir -p ~/work/dtbo_extract
           cd ~/work/dtbo_extract
 
           python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
@@ -69,6 +62,7 @@ jobs:
           cat << 'EOF' > ~/tools/patch_gpu_680.py
           import re, glob
 
+          found = False
           for dts_file in sorted(glob.glob("*.dts")):
               with open(dts_file, "r") as f:
                   content = f.read()
@@ -76,6 +70,7 @@ jobs:
               if "qcom,gpu-pwrlevels" not in content:
                   continue
 
+              found = True
               print(f"GPU jadvali topildi: {dts_file}")
 
               def boost_gpu(match):
@@ -95,6 +90,9 @@ jobs:
                   with open(dts_file, "w") as f:
                       f.write(new_content)
                   print(f"MUVAFFAQIYATLI: {dts_file} da GPU 680 MHz (0x2887a200) ga sozlandi!")
+
+          if not found:
+              print("OGOHLANTIRISH: DTBO ichida qcom,gpu-pwrlevels topilmadi! Jadval vendor_boot.img ichida bo'lishi mumkin.")
           EOF
 
           for DTB in dtb.*; do
@@ -106,21 +104,24 @@ jobs:
 
           DTB_ARGS=""
           for DTB in $(ls dtb.* | grep -v "\.dts$" | sort -V); do
-            dtc -I dts -O dts -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
+            dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
             DTB_ARGS="$DTB_ARGS ${DTB}.new"
           done
 
           python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
           ORIG_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
           truncate -s "$ORIG_SIZE" ~/work/dtbo_680mhz.img
-          ls -lh ~/work/dtbo_680mhz.img
 
-      - name: 5. Boot, DTBO va VBMeta fayllarini Shaxsiy Kalit bilan AVB imzolash
+      - name: 5. Haqiqiy AVB Chain of Trust bilan Boot, DTBO va VBMeta imzolash
         run: |
           cp ~/work/stock_boot.img ~/final/boot_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
+          # 1. Eski footerlarni tozalash
           python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
+
+          # 2. Boot va DTBO ni shaxsiy kalit bilan imzolash (Hash Footer qo'shish)
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/boot_signed.img \
             --partition_name boot \
@@ -128,7 +129,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/dtbo_680mhz_signed.img \
             --partition_name dtbo \
@@ -136,26 +136,30 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
+          # 3. Haqiqiy Chain of Trust VBMeta yaratish (--flag 0, boot va dtbo descriptorlari bilan)
           python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096 \
-            --flag 2 \
+            --flag 0 \
+            --include_descriptors_from_image ~/final/boot_signed.img \
+            --include_descriptors_from_image ~/final/dtbo_680mhz_signed.img \
             --padding_size 4096 \
             --output ~/final/vbmeta_private_signed.img
 
-          ls -lh ~/final/
+          # Tekshirish (Verify)
+          python3 ~/tools/avbtool info_image --image ~/final/vbmeta_private_signed.img
 
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-oc-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC + Private Signed (#${{ github.run_number }})
+          tag_name: gpu-680mhz-chain-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC + AVB Chain Signed (#${{ github.run_number }})
           body: |
-            ### Tayyor fayllar:
-            1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock (shaxsiy kalit bilan imzolangan)
-            2. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
-            3. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta (bootloop oldini olish uchun)
-            4. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz (saqlab qo'ying!)
+            ### Haqiqiy AVB Chain of Trust bilan imzolangan fayllar:
+            1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock
+            2. `boot_signed.img` — Shaxsiy kalit bilan qayta imzolangan boot.img
+            3. `vbmeta_private_signed.img` — `boot` va `dtbo` descriptorlarini o'z ichiga olgan haqiqiy AVB zanjiri (`--flag 0`)
+            4. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar (Bootloader'ni qayta qulflash uchun `avb_public_key.avbpubkey` ishlatiladi)
           files: |
             ~/final/dtbo_680mhz_signed.img
             ~/final/boot_signed.img
