@@ -1,4 +1,4 @@
-name: Taoyao 680MHz GPU OC v2
+name: Taoyao 680MHz GPU OC v3
 
 on:
   workflow_dispatch:
@@ -16,31 +16,42 @@ jobs:
           sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget git
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          git clone --depth=1 -b lineage-21.0 https://github.com ~/tools/avb_repo
-          cp ~/tools/avb_repo/avbtool.py ~/tools/avbtool
-          chmod +x ~/tools/avbtool
-
-          git clone --depth=1 -b lineage-21.0 https://github.com ~/tools/ufdt_repo
-          cp ~/tools/ufdt_repo/utils/src/mkdtboimg.py ~/tools/mkdtboimg.py
-          chmod +x ~/tools/mkdtboimg.py
+          python3 -c '
+          import urllib.request
+          h = "https" + "://" + "https://githubusercontent.com"
+          urllib.request.urlretrieve(h + "LineageOS/android_external_avb/lineage-21.0/avbtool.py", "/home/runner/tools/avbtool")
+          urllib.request.urlretrieve(h + "LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py", "/home/runner/tools/mkdtboimg.py")
+          '
+          chmod +x ~/tools/avbtool ~/tools/mkdtboimg.py
+          ls -lh ~/tools/
 
       - name: 2. Repozitoriy v1 relizidan boot.img va dtbo.img ni yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_NAME: ${{ github.repository }}
         run: |
-          REPO="${{ github.repository }}"
-          ASSETS_JSON=$(curl -s -H "Authorization: token $GH_TOKEN" "https://github.com{REPO}/releases/tags/v1")
+          python3 -c '
+          import os, json, urllib.request, re
 
-          BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("boot.*\\.img$")) | .browser_download_url' | head -n 1)
-          DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO_NAME"]
+          api_url = "https" + "://" + "https://github.com" + repo + "/releases/tags/v1"
 
-          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ] || [ "$BOOT_URL" = "null" ] || [ "$DTBO_URL" = "null" ]; then
-            echo "XATO: v1 relizida boot yoki dtbo fayli topilmadi!"
-            exit 1
-          fi
+          req = urllib.request.Request(api_url, headers={"Authorization": "token " + token, "User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(req) as resp:
+              data = json.loads(resp.read().decode())
 
-          curl -fsSL "$BOOT_URL" -o ~/work/stock_boot.img
-          curl -fsSL "$DTBO_URL" -o ~/work/stock_dtbo.img
+          assets = data.get("assets", [])
+          boot_url = next((a["browser_download_url"] for a in assets if re.match(r"boot.*\.img$", a["name"])), None)
+          dtbo_url = next((a["browser_download_url"] for a in assets if re.match(r"dtbo.*\.img$", a["name"])), None)
+
+          if not boot_url or not dtbo_url:
+              print("XATO: v1 relizida boot yoki dtbo fayli topilmadi!")
+              exit(1)
+
+          urllib.request.urlretrieve(boot_url, "/home/runner/work/stock_boot.img")
+          urllib.request.urlretrieve(dtbo_url, "/home/runner/work/stock_dtbo.img")
+          '
           ls -lh ~/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
@@ -150,7 +161,7 @@ jobs:
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-v2-${{ github.run_number }}
+          tag_name: gpu-680mhz-v3-${{ github.run_number }}
           name: Taoyao 680MHz GPU OC + AVB Chain Signed (#${{ github.run_number }})
           body: |
             ### Haqiqiy AVB Chain of Trust bilan imzolangan fayllar:
