@@ -75,15 +75,28 @@ jobs:
           # B. Makefile va Header yo'llarini tuzatish
           find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
 
-          # rpmh_master_stat.h headerini topish va drivers/soc/qcom/ ichiga nusxalash
+          # rpmh_master_stat.h headerini topish yoki to'liq struct ta'rifi bilan yaratish
           HEADER_PATH=$(find . -name "rpmh_master_stat.h" | head -n 1)
           if [ -n "$HEADER_PATH" ]; then
             echo "Header topildi: $HEADER_PATH"
             cp -f "$HEADER_PATH" drivers/soc/qcom/
             cp -f "$HEADER_PATH" include/soc/qcom/ 2>/dev/null || true
           else
-            echo "Header topilmadi, stub yaratilmoqda..."
-            touch drivers/soc/qcom/rpmh_master_stat.h
+            echo "Header topilmadi, struct msm_rpmh_master_stats ta'rifi yaratilmoqda..."
+            cat << 'EOF_H' > drivers/soc/qcom/rpmh_master_stat.h
+          #ifndef __RPMH_MASTER_STAT_H__
+          #define __RPMH_MASTER_STAT_H__
+          #include <linux/types.h>
+          struct msm_rpmh_master_stats {
+              uint32_t version_id;
+              uint32_t counts;
+              uint64_t last_entered;
+              uint64_t last_exited;
+              uint64_t accumulated_duration;
+          };
+          #endif
+          EOF_H
+            cp -f drivers/soc/qcom/rpmh_master_stat.h include/soc/qcom/ 2>/dev/null || true
           fi
           [ -f drivers/soc/qcom/Makefile ] && sed -i '1i ccflags-y += -I$(srctree)/drivers/soc/qcom' drivers/soc/qcom/Makefile
 
@@ -194,11 +207,3 @@ jobs:
 
           ls -lh out/arch/arm64/boot/ ~/final/
 
-      - name: 6. Shaxsiy Kalit bilan AnyKernel3.zip va Imzolangan IMG fayllarni yaratish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cd ~/keys
-          openssl genrsa -out avb_private_key.pem 4096
-          python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-OC-Private-Key/"
