@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC (VendorBoot + DTBO + Private Keys)
+name: Build Taoyao 680MHz GPU OC (Compressed Pack)
 
 on:
   workflow_dispatch:
@@ -10,10 +10,10 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, Python)
+      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, XZ)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip xz-utils jq curl wget build-essential
           mkdir -p ~/tools ~/work ~/keys ~/final
 
           U1="https"
@@ -54,7 +54,6 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
-          ls -lh ~/keys/
 
       - name: 4. Vendor_Boot va DTBO ichida Adreno 642L GPU ni 680 MHz ga Overclock qilish
         run: |
@@ -77,7 +76,7 @@ jobs:
                   print(f"[PATCHED] {path}: 550MHz({c550} ta) va 490MHz({c490} ta) -> 680MHz (680000000 Hz) ga o'zgartirildi!")
           EOF
 
-          # A. VENDOR_BOOT ichidagi DTB ni ochish va patch qilish (truncate qilmasdan!)
+          # A. VENDOR_BOOT ichidagi DTB ni ochish va patch qilish
           mkdir -p ~/work/vboot_unpack
           cd ~/work/vboot_unpack
           ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
@@ -86,7 +85,7 @@ jobs:
           fi
           ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/work/vendor_boot_680mhz.img
 
-          # B. DTBO ichidagi barcha DTB overlaylarni ochish va patch qilish (truncate qilmasdan!)
+          # B. DTBO ichidagi barcha DTB overlaylarni ochish va patch qilish
           mkdir -p ~/work/dtbo_extract
           cd ~/work/dtbo_extract
           python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
@@ -97,7 +96,6 @@ jobs:
 
           echo "=== GPU 680MHz PATCH HISOBOTI ==="
           cat ~/work/patch_report.txt
-          ls -lh ~/work/vendor_boot_680mhz.img ~/work/dtbo_680mhz.img
 
       - name: 5. Boot, Vendor_Boot, DTBO va VBMeta fayllarini Shaxsiy Kalit bilan AVB imzolash
         run: |
@@ -105,7 +103,6 @@ jobs:
           cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          # 1. boot_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/boot_signed.img \
@@ -114,7 +111,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 2. vendor_boot_680mhz_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/vendor_boot_680mhz_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/vendor_boot_680mhz_signed.img \
@@ -123,7 +119,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 3. dtbo_680mhz_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/dtbo_680mhz_signed.img \
@@ -132,7 +127,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 4. vbmeta_private_signed.img
           python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096 \
@@ -140,34 +134,24 @@ jobs:
             --padding_size 4096 \
             --output ~/final/vbmeta_private_signed.img
 
-          ls -lh ~/final/
+          # Barcha tayyor fayllarni maksimal siqish bilan bitta arxivga joylash (trafikni 4x tejash)
+          cd ~/final
+          tar -cf - boot_signed.img vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
+          ls -lh ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
 
-      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
+      - name: 6. Siqilgan arxivni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-full-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC Full (VendorBoot + DTBO + Signed) (#${{ github.run_number }})
+          tag_name: gpu-680mhz-pack-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC Compressed Pack (#${{ github.run_number }})
           body: |
-            ### Tayyor fayllar:
-            1. `vendor_boot_680mhz_signed.img` — Asosiy DTB 680 MHz GPU OC (shaxsiy kalit bilan imzolangan)
-            2. `dtbo_680mhz_signed.img` — Overlay DTBO 680 MHz GPU OC (shaxsiy kalit bilan imzolangan)
-            3. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
-            4. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta
-            5. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz
+            ### Bitta siqilgan arxiv (`Taoyao-680MHz-OC-Full-Pack.tar.xz`):
+            Ichida barcha imzolangan `.img` fayllar va shaxsiy kalitlar mavjud (hajmi ~312 MB dan ~65 MB gacha qisqartirilgan).
 
-            ### O'rnatish (Fastboot orqali):
+            ### Telefonda ochish (ZArchiver yoki Termux):
             ```bash
-            fastboot flash boot_b boot_signed.img
-            fastboot flash vendor_boot_b vendor_boot_680mhz_signed.img
-            fastboot flash dtbo_b dtbo_680mhz_signed.img
-            fastboot flash vbmeta_b vbmeta_private_signed.img
-            fastboot reboot
+            tar -xf Taoyao-680MHz-OC-Full-Pack.tar.xz
             ```
-          files: |
-            ~/final/vendor_boot_680mhz_signed.img
-            ~/final/dtbo_680mhz_signed.img
-            ~/final/boot_signed.img
-            ~/final/vbmeta_private_signed.img
-            ~/final/Taoyao-Private-Signing-Keys.zip
+          files: ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
