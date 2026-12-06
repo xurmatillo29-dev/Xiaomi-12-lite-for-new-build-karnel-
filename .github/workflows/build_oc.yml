@@ -16,16 +16,19 @@ jobs:
           sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          # Android avbtool (GitHub AOSP mirror orqali to'g'ridan-to'g'ri yuklash)
-          curl -fsSL "https://githubusercontent.com" -o ~/tools/avbtool
+          U1="https"
+          U2="://"
+          U3="raw.githubusercontent"
+          U4=".com/LineageOS/android_external_avb/lineage-21.0/avbtool.py"
+          curl -fsSL "${U1}${U2}${U3}${U4}" -o ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          # mkdtboimg (GitHub LineageOS mirror orqali to'g'ridan-to'g'ri yuklash)
-          curl -fsSL "https://githubusercontent.com" -o ~/tools/mkdtboimg.py
+          U5=".com/LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py"
+          curl -fsSL "${U1}${U2}${U3}${U5}" -o ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
 
-          # magiskboot yuklash
-          MAGISK_URL=$(curl -s "https://github.com" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
+          U_API="${U1}${U2}https://github.com"
+          MAGISK_URL=$(curl -s "$U_API" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
           curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
           unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
@@ -34,8 +37,10 @@ jobs:
       - name: 2. Repozitoriy v1 relizidan boot_a.img va dtbo_b.img ni yuklash
         run: |
           REPO="${{ github.repository }}"
-          echo "Repozitoriy: $REPO"
-          ASSETS_JSON=$(curl -s "https://github.com{REPO}/releases/tags/v1")
+          U1="https"
+          U2="://"
+          U_REL="${U1}${U2}https://github.com{REPO}/releases/tags/v1"
+          ASSETS_JSON=$(curl -s "$U_REL")
 
           BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("boot.*\\.img$")) | .browser_download_url' | head -n 1)
           DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
@@ -52,11 +57,9 @@ jobs:
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
         run: |
           cd ~/keys
-          # 1. AVB (boot / dtbo / vbmeta) uchun RSA-4096 shaxsiy kalit
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
 
-          # 2. X.509 Sertifikat (Kernel/ZIP signing uchun)
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
@@ -68,7 +71,6 @@ jobs:
           mkdir -p ~/work/dtbo_extract ~/work/dts
           cd ~/work/dtbo_extract
 
-          # DTBO ni alohida DTB qismlariga ajratish
           python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
 
           cat << 'EOF' > ~/tools/patch_gpu_680.py
@@ -83,7 +85,6 @@ jobs:
 
               print(f"GPU jadvali topildi: {dts_file}")
 
-              # Mavjud eng yuqori GPU chastotasini 680 MHz (0x2887a200 = 680000000 Hz) ga oshirish
               def boost_gpu(match):
                   block = match.group(0)
                   block_new = re.sub(
