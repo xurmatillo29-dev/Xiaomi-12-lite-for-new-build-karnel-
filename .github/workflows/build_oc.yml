@@ -1,4 +1,4 @@
-name: Build Taoyao 5.4-QGKI 680MHz GPU OC Kernel + Private Keys
+name: Build Taoyao 5.4.259-QGKI 660MHz GPU OC (Fixed DTB/DTBO + Voltage + Vermagic)
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
             unzip zip xz-utils device-tree-compiler jq wget clang lld llvm binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
           mkdir -p ~/toolchain ~/kernel ~/anykernel ~/tools ~/work ~/keys ~/final
 
-      - name: 2. Clang, AnyKernel3, AVBTool va MagiskBoot yuklash
+      - name: 2. Clang, AnyKernel3, AVBTool, MKDTBOIMG va MagiskBoot yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -33,6 +33,9 @@ jobs:
 
           gh api repos/LineageOS/android_external_avb/contents/avbtool.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/avbtool
           chmod +x ~/tools/avbtool
+
+          gh api repos/LineageOS/android_system_libufdt/contents/utils/src/mkdtboimg.py?ref=lineage-21.0 --jq '.content' | base64 -d > ~/tools/mkdtboimg.py
+          chmod +x ~/tools/mkdtboimg.py
 
           gh release download v28.1 --repo topjohnwu/Magisk --pattern "Magisk-v28.1.apk" --dir ~/tools
           unzip -q ~/tools/Magisk-v28.1.apk lib/x86_64/libmagiskboot.so -d ~/tools/
@@ -61,49 +64,66 @@ jobs:
             exit 1
           fi
 
-      - name: 4. 680 MHz GPU Overclock + 5.4 Kernel API/Header xatolarini tuzatish
+      - name: 4. Vermagic + 660MHz GPU OC + Maqsadli TURBO_L1 Kuchlanish Patch
         run: |
           cd ~/kernel/src
 
-          # Makefile ichidan barcha -Werror bayroqlarini o'chirish
-          find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
+          # A. Yadro versiyasini (vermagic) telefondagi zavod .ko modullariga 100% moslash
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 259/' Makefile
+          sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' Makefile
 
-          # rpmh_master_stat.h header yo'lini qo'shish
+          # B. Makefile va Header yo'llarini tuzatish
+          find . -name "Makefile*" -exec sed -i 's/-Werror\b/-Wno-error/g' {} + 2>/dev/null || true
           [ -f drivers/soc/qcom/Makefile ] && sed -i '1i ccflags-y += -I$(srctree)/drivers/soc/qcom' drivers/soc/qcom/Makefile
 
           cat << 'EOF' > ~/tools/apply_patches.py
           import glob, re
 
-          # 1. C-kod ichidagi GPU Clock Controller (gpucc) ga 680MHz qo'shish
+          TARGET_FREQ = "660000000"
+
+          # 1. C-kod ichidagi GPU Clock Controller (gpucc) ga 660 MHz PLL qo'shish
           for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
               with open(c_file, "r") as f:
                   txt = f.read()
-              if ("550000000" in txt or "812000000" in txt) and "680000000" not in txt:
+              if ("550000000" in txt or "812000000" in txt) and TARGET_FREQ not in txt:
                   new_txt = re.sub(
                       r'(\{\s*(?:550000000|812000000)[^\n]*\n)',
-                      r'\1\t{ 680000000, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 },\n',
+                      rf'\1\t{{ {TARGET_FREQ}, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 }},\n',
                       txt,
                       count=2
                   )
                   if new_txt != txt:
                       with open(c_file, "w") as f:
                           f.write(new_txt)
-                      print(f"[C-CODE PATCHED] {c_file}: 680 MHz PLL chastotasi qo'shildi!")
+                      print(f"[C-CODE PATCHED] {c_file}: {TARGET_FREQ} Hz PLL qo'shildi!")
 
-          # 2. Device Tree (*.dtsi) ichidagi GPU jadvallarida 550MHz ni 680MHz ga ko'tarish
+          # 2. Device Tree (*.dtsi) ichida FAQAT 550MHz blokini 660MHz va TURBO_L1 ga o'tkazish
           for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
               with open(dts_file, "r", errors="ignore") as f:
                   txt = f.read()
               if "550000000" in txt and "qcom,gpu-freq" in txt:
+                  # 550000000 atrofidagi blok ichidagi kuchlanishni TURBO_L1 ga o'zgartirish
+                  def upgrade_550_block(match):
+                      block = match.group(0)
+                      block = block.replace("550000000", TARGET_FREQ)
+                      block = re.sub(r'RPMH_REGULATOR_LEVEL_(?:SVS_L1|NOM|NOM_L1|TURBO)', 'RPMH_REGULATOR_LEVEL_TURBO_L1', block)
+                      return block
+
+                  new_txt = re.sub(
+                      r'\{[^{}]*qcom,gpu-freq\s*=\s*<550000000>[^{}]*\}',
+                      upgrade_550_block,
+                      txt
+                  )
+                  # Agar alohida satrda bo'lsa, chastotani almashtirish
                   new_txt = re.sub(
                       r'(qcom,gpu-freq\s*=\s*<)550000000(>)',
-                      r'\g<1>680000000\2',
-                      txt
+                      rf'\g<1>{TARGET_FREQ}\2',
+                      new_txt
                   )
                   if new_txt != txt:
                       with open(dts_file, "w") as f:
                           f.write(new_txt)
-                      print(f"[DTS PATCHED] {dts_file}: qcom,gpu-freq 680 MHz ga oshirildi!")
+                      print(f"[DTS + VOLTAGE PATCHED] {dts_file}: 660 MHz + TURBO_L1 kuchlanish sozlandi!")
 
           # 3. Linux 5.4.260+ pm_qos -> cpu_latency_qos API moslashuvi
           for src_file in glob.glob("drivers/**/*.c", recursive=True):
@@ -122,7 +142,7 @@ jobs:
 
           python3 ~/tools/apply_patches.py
 
-      - name: 5. Kernelni kompilyatsiya qilish (xiaomi-qgki_defconfig)
+      - name: 5. Kernel, DTB va DTBO kompilyatsiya qilish (5.4.259-qgki-g3f93a37ac321)
         run: |
           cd ~/kernel/src
           [ -d "$HOME/toolchain/bin" ] && export PATH="$HOME/toolchain/bin:$PATH"
@@ -138,8 +158,8 @@ jobs:
           echo "Ishlatiladigan konfiguratsiyalar: $CONFIGS"
           make O=out ARCH=arm64 $CONFIGS
 
-          ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-680MHz-OC"
-          ./scripts/config --file out/.config -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d WERROR -d CONFIG_DYNAMIC_DEBUG
+          ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-g3f93a37ac321"
+          ./scripts/config --file out/.config -d LOCALVERSION_AUTO -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d WERROR -d CONFIG_DYNAMIC_DEBUG
           make O=out ARCH=arm64 olddefconfig
 
           SRC_DIR=$(pwd)
@@ -150,55 +170,32 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LLVM=1 \
             LLVM_IAS=1 \
-            KCFLAGS="-Wno-error -Wno-incompatible-pointer-types -Wno-return-type -I${SRC_DIR}/drivers/soc/qcom" > ~/build.log 2>&1; then
+            KCFLAGS="-Wno-error -Wno-incompatible-pointer-types -Wno-return-type -I${SRC_DIR}/drivers/soc/qcom -I${SRC_DIR}/drivers/clk/qcom" > ~/build.log 2>&1; then
             echo "=== XATO TOPILDI (build.log dan) ==="
             grep -iE "error:|undefined reference" ~/build.log | tail -n 30
             exit 1
           fi
 
-          ls -lh out/arch/arm64/boot/
+          # DTB va DTBO fayllarini jamlash
+          find out/arch/arm64/boot/dts -name "*.dtb" -exec cat {} + > ~/work/dtb
+          DTBO_FILES=$(find out/arch/arm64/boot/dts -name "*taoyao*.dtbo" -o -name "*yupik*.dtbo")
+          if [ -n "$DTBO_FILES" ]; then
+            python3 ~/tools/mkdtboimg.py create ~/final/dtbo_660mhz.img --page_size=4096 $DTBO_FILES
+          fi
 
-      - name: 6. Shaxsiy Kalit (Private Signing Keys) bilan AnyKernel3.zip va boot_signed.img yaratish
+          ls -lh out/arch/arm64/boot/ ~/final/
+
+      - name: 6. Shaxsiy Kalit bilan AnyKernel3.zip va Imzolangan IMG fayllarni yaratish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-680MHz-Private-Key/"
+          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-OC-Private-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
 
+          # AnyKernel3.zip tayyorlash (Image + dtb + dtbo)
           cd ~/anykernel
           rm -rf .git README.md
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' anykernel.sh
-
-          cp ~/kernel/src/out/arch/arm64/boot/Image ~/anykernel/
-          [ -f ~/kernel/src/out/arch/arm64/boot/Image.gz ] && cp ~/kernel/src/out/arch/arm64/boot/Image.gz ~/anykernel/
-          zip -r9 ~/final/Taoyao-680MHz-Kernel-AK3.zip *
-
-          gh release download v1 --repo "${{ github.repository }}" --pattern "boot*.img" --dir ~/work
-          mv ~/work/boot*.img ~/work/stock_boot.img
-          mkdir -p ~/work/boot_unpack && cd ~/work/boot_unpack
-          ~/tools/magiskboot unpack ~/work/stock_boot.img
-          cp ~/kernel/src/out/arch/arm64/boot/Image ~/work/boot_unpack/kernel
-          ~/tools/magiskboot repack ~/work/stock_boot.img ~/final/boot_680mhz_signed.img
-
-          python3 ~/tools/avbtool erase_footer --image ~/final/boot_680mhz_signed.img 2>/dev/null || true
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/boot_680mhz_signed.img \
-            --partition_name boot \
-            --partition_size $(stat -c%s ~/work/stock_boot.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
-
-          python3 ~/tools/avbtool make_vbmeta_image \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096 \
-            --flag 2 \
-            --padding_size 4096 \
-            --output ~/final/vbmeta_private_signed.img
-
-          cd ~/final
