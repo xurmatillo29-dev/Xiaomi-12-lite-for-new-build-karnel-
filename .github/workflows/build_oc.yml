@@ -241,3 +241,11 @@ jobs:
         run: |
           TAG="gpu-680mhz-vboot-${{ github.run_number }}"
           gh release create "$TAG" \
+            /home/runner/final/vendor_boot_680mhz_signed.img \
+            /home/runner/final/vbmeta_private_signed.img \
+            /home/runner/final/Taoyao-Private-Signing-Keys.zip \
+            --repo "$REPO_NAME" \
+            --target "${{ github.sha }}" \
+            --title "Taoyao 680MHz GPU OC (Vendor_Boot) (#${{ github.run_number }})" \
+            --notes "Tayyor fayllar: vendor_boot_680mhz_signed.img, vbmeta_private_signed.img va RSA-4096 kalitlar"
+            
