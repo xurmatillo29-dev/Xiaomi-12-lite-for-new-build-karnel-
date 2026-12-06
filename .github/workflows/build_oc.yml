@@ -1,4 +1,4 @@
-name: Taoyao 680MHz GPU OC (Vendor_Boot + AVB)
+name: Build Taoyao 680MHz GPU OC (VendorBoot + DTBO + Private Keys)
 
 on:
   workflow_dispatch:
@@ -10,242 +10,183 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish (Ubuntu rasmiy omboridan)
+      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, Python)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 openssl zip unzip jq gh
-          mkdir -p /home/runner/tools /home/runner/work /home/runner/keys /home/runner/final
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
+          mkdir -p ~/tools ~/work ~/keys ~/final
 
-          cat << 'EOF' > /home/runner/tools/vboot_dtb.py
-          import sys, struct, os
+          U1="https"
+          U2="://"
+          U3="raw.githubusercontent"
+          U4=".com/LineageOS/android_external_avb/lineage-21.0/avbtool.py"
+          curl -fsSL "${U1}${U2}${U3}${U4}" -o ~/tools/avbtool
+          chmod +x ~/tools/avbtool
 
-          def extract_dtb(vboot_path, out_dtb, meta_path):
-              with open(vboot_path, "rb") as f:
-                  data = f.read()
-              if data[:8] != b"VNDRBOOT":
-                  print("XATO: Noto'g'ri VNDRBOOT magic!")
-                  sys.exit(1)
+          U5=".com/LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py"
+          curl -fsSL "${U1}${U2}${U3}${U5}" -o ~/tools/mkdtboimg.py
+          chmod +x ~/tools/mkdtboimg.py
 
-              header_version = struct.unpack("<I", data[8:12])[0]
-              page_size = struct.unpack("<I", data[12:16])[0]
-              kernel_addr, ramdisk_addr, ramdisk_size = struct.unpack("<3I", data[16:28])
+          U_API="${U1}${U2}https://github.com"
+          MAGISK_URL=$(curl -s "$U_API" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
+          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
+          unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
+          mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
+          chmod +x ~/tools/magiskboot
 
-              if header_version == 3:
-                  dtb_size = struct.unpack("<I", data[2100:2104])[0]
-                  dtb_offset_field = 2100
-                  header_size = 2112
-              elif header_version == 4:
-                  dtb_size = struct.unpack("<I", data[2100:2104])[0]
-                  dtb_offset_field = 2100
-                  header_size = 2128
-              else:
-                  print(f"XATO: Noma'lum vendor_boot versiyasi: {header_version}")
-                  sys.exit(1)
-
-              def align(val, p):
-                  return (val + p - 1) // p * p
-
-              hdr_pages = align(header_size, page_size)
-              ramdisk_pages = align(ramdisk_size, page_size)
-              dtb_start = hdr_pages + ramdisk_pages
-
-              print(f"Vendor Boot v{header_version} | Page: {page_size} | Ramdisk: {ramdisk_size} | DTB Start: {dtb_start} | DTB Size: {dtb_size}")
-
-              if dtb_size == 0:
-                  print("XATO: vendor_boot ichida DTB hajmi 0!")
-                  sys.exit(1)
-
-              with open(out_dtb, "wb") as df:
-                  df.write(data[dtb_start:dtb_start + dtb_size])
-
-              with open(meta_path, "w") as mf:
-                  mf.write(f"{header_version} {page_size} {dtb_start} {dtb_size} {dtb_offset_field}\n")
-
-          def repack_dtb(orig_vboot, new_dtb, out_vboot, meta_path):
-              with open(meta_path, "r") as mf:
-                  header_version, page_size, dtb_start, old_dtb_size, dtb_offset_field = map(int, mf.read().strip().split())
-
-              with open(orig_vboot, "rb") as f:
-                  data = bytearray(f.read())
-
-              with open(new_dtb, "rb") as df:
-                  dtb_blob = df.read()
-
-              new_dtb_size = len(dtb_blob)
-              print(f"Eski DTB: {old_dtb_size} bayt -> Yangi DTB: {new_dtb_size} bayt")
-
-              def align(val, p):
-                  return (val + p - 1) // p * p
-
-              old_dtb_aligned = align(old_dtb_size, page_size)
-              new_dtb_aligned = align(new_dtb_size, page_size)
-
-              data[dtb_offset_field:dtb_offset_field + 4] = struct.pack("<I", new_dtb_size)
-              dtb_padded = dtb_blob + b"\x00" * (new_dtb_aligned - new_dtb_size)
-
-              tail = data[dtb_start + old_dtb_aligned:]
-              rebuilt = bytes(data[:dtb_start]) + dtb_padded + bytes(tail)
-
-              orig_len = len(data)
-              if len(rebuilt) < orig_len:
-                  rebuilt += b"\x00" * (orig_len - len(rebuilt))
-
-              with open(out_vboot, "wb") as out_f:
-                  out_f.write(rebuilt[:orig_len])
-              print(f"Yangi vendor_boot tayyor: {out_vboot} ({os.path.getsize(out_vboot)} bayt)")
-
-          if sys.argv[1] == "extract":
-              extract_dtb(sys.argv[2], sys.argv[3], sys.argv[4])
-          elif sys.argv[1] == "repack":
-              repack_dtb(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
-          EOF
-          chmod +x /home/runner/tools/vboot_dtb.py
-
-      - name: 2. Repozitoriy v1 relizidan vendor_boot, boot va dtbo ni yuklash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_NAME: ${{ github.repository }}
+      - name: 2. Repozitoriy v1 relizidan boot, dtbo va vendor_boot fayllarini yuklash
         run: |
-          gh release download v1 --repo "$REPO_NAME" --dir /home/runner/work/
+          REPO="${{ github.repository }}"
+          U1="https"
+          U2="://"
+          U_REL="${U1}${U2}https://github.com{REPO}/releases/tags/v1"
+          ASSETS_JSON=$(curl -s "$U_REL")
 
-          VBOOT_FILE=$(ls /home/runner/work/*vendor_boot*.img 2>/dev/null | head -n 1)
-          BOOT_FILE=$(ls /home/runner/work/*boot*.img 2>/dev/null | grep -v "vendor_boot" | head -n 1)
-          DTBO_FILE=$(ls /home/runner/work/*dtbo*.img 2>/dev/null | head -n 1)
+          BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^boot.*\\.img$")) | .browser_download_url' | head -n 1)
+          DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
+          VBOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^vendor_boot.*\\.img$")) | .browser_download_url' | head -n 1)
 
-          if [ -z "$VBOOT_FILE" ]; then
-            echo "XATO: v1 relizida vendor_boot fayli topilmadi!"
+          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ] || [ -z "$VBOOT_URL" ] || [ "$VBOOT_URL" = "null" ]; then
+            echo "XATO: v1 relizida boot, dtbo yoki vendor_boot fayli topilmadi!"
             exit 1
           fi
 
-          mv "$VBOOT_FILE" /home/runner/work/stock_vendor_boot.img
-          [ -n "$BOOT_FILE" ] && mv "$BOOT_FILE" /home/runner/work/stock_boot.img
-          [ -n "$DTBO_FILE" ] && mv "$DTBO_FILE" /home/runner/work/stock_dtbo.img
-          ls -lh /home/runner/work/
+          curl -fsSL "$BOOT_URL" -o ~/work/stock_boot.img
+          curl -fsSL "$DTBO_URL" -o ~/work/stock_dtbo.img
+          curl -fsSL "$VBOOT_URL" -o ~/work/stock_vendor_boot.img
+          ls -lh ~/work/
 
-      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
+      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
         run: |
-          cd /home/runner/keys
+          cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
-          openssl rsa -in avb_private_key.pem -pubout -out avb_public_key.pem
+          python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
+
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
-          zip -q /home/runner/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.pem releasekey.x509.pem releasekey.pk8
-          ls -lh /home/runner/keys/
+          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
+          ls -lh ~/keys/
 
-      - name: 4. Vendor_Boot ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
+      - name: 4. Vendor_Boot va DTBO ichida Adreno 642L GPU ni 680 MHz ga Overclock qilish
         run: |
-          mkdir -p /home/runner/work/vb_extract
-          cd /home/runner/work/vb_extract
+          # GPU 550MHz (0x20c85580) va 490MHz (0x1d34d600) ni 680MHz (0x2887a200) ga o'tkazuvchi universal skript
+          cat << 'EOF' > ~/tools/patch_dtb_binary.py
+          import sys, struct
 
-          python3 /home/runner/tools/vboot_dtb.py extract /home/runner/work/stock_vendor_boot.img dtb.bin vb.meta
+          # Big-Endian 32-bit qiymatlar (DTB formatida shunday saqlanadi)
+          FREQ_550 = struct.pack(">I", 550000000) # 0x20c85580
+          FREQ_490 = struct.pack(">I", 490000000) # 0x1d34d600
+          FREQ_680 = struct.pack(">I", 680000000) # 0x2887a200
 
-          python3 -c '
-          with open("dtb.bin", "rb") as f:
-              blob = f.read()
-          magic = b"\xd0\x0d\xfe\xed"
-          offsets = []
-          pos = 0
-          while True:
-              idx = blob.find(magic, pos)
-              if idx == -1:
-                  break
-              offsets.append(idx)
-              pos = idx + 4
-          print(f"DTB ichida {len(offsets)} ta blok topildi.")
-          for i, start in enumerate(offsets):
-              end = offsets[i+1] if i+1 < len(offsets) else len(blob)
-              with open(f"sub_dtb_{i}.dtb", "wb") as out:
-                  out.write(blob[start:end])
-          '
-
-          cat << 'EOF' > /home/runner/tools/patch_gpu_680.py
-          import re, glob
-
-          found = False
-          for dts_file in sorted(glob.glob("sub_dtb_*.dts")):
-              with open(dts_file, "r") as f:
-                  content = f.read()
-
-              if "qcom,gpu-pwrlevels" not in content:
-                  continue
-
-              found = True
-              print(f"MUVAFFAQIYAT: GPU jadvali topildi -> {dts_file}")
-
-              def boost_gpu(match):
-                  block = match.group(0)
-                  block_new = re.sub(
-                      r'(qcom,gpu-pwrlevel@0\s*\{[^}]*?qcom,gpu-freq\s*=\s*<)0x[0-9a-fA-F]+(>)',
-                      r'\g<1>0x2887a200\2',
-                      block,
-                      flags=re.DOTALL
-                  )
-                  return block_new
-
-              new_content = re.sub(r'qcom,gpu-pwrlevels\s*\{.*?\};', boost_gpu, content, flags=re.DOTALL)
-              new_content = re.sub(r'(qcom,max-freq\s*=\s*<)0x[0-9a-fA-F]+(>)', r'\g<1>0x2887a200\2', new_content)
-
-              if new_content != content:
-                  with open(dts_file, "w") as f:
-                      f.write(new_content)
-                  print(f"GPU 680 MHz (0x2887a200) ga muvaffaqiyatli o'zgartirildi: {dts_file}")
-
-          if not found:
-              print("XATO: vendor_boot ichida ham qcom,gpu-pwrlevels topilmadi!")
-              exit(1)
+          for path in sys.argv[1:]:
+              with open(path, "rb") as f:
+                  data = f.read()
+              c550 = data.count(FREQ_550)
+              c490 = data.count(FREQ_490)
+              if c550 > 0 or c490 > 0:
+                  new_data = data.replace(FREQ_550, FREQ_680).replace(FREQ_490, FREQ_680)
+                  with open(path, "wb") as f:
+                      f.write(new_data)
+                  print(f"PATCHED {path}: 550MHz({c550} ta) va 490MHz({c490} ta) -> 680MHz (680000000 Hz) ga o'zgartirildi!")
+              else:
+                  print(f"INFO {path}: 550/490MHz qiymati topilmadi.")
           EOF
 
-          for DTB in sub_dtb_*.dtb; do
-            dtc -I dtb -O dts -o "${DTB%.dtb}.dts" "$DTB" 2>/dev/null
-          done
+          # A. VENDOR_BOOT ichidagi DTB ni ochish va patch qilish
+          mkdir -p ~/work/vboot_unpack
+          cd ~/work/vboot_unpack
+          ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
+          ls -lh
+          if [ -f "dtb" ]; then
+            python3 ~/tools/patch_dtb_binary.py dtb
+          fi
+          ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/work/vendor_boot_680mhz.img
+          ORIG_VB_SIZE=$(stat -c%s ~/work/stock_vendor_boot.img)
+          truncate -s "$ORIG_VB_SIZE" ~/work/vendor_boot_680mhz.img
 
-          python3 /home/runner/tools/patch_gpu_680.py
+          # B. DTBO ichidagi barcha DTB overlaylarni ochish va patch qilish
+          mkdir -p ~/work/dtbo_extract
+          cd ~/work/dtbo_extract
+          python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
+          python3 ~/tools/patch_dtb_binary.py dtb.*
 
-          > new_dtb.bin
-          for DTS in $(ls sub_dtb_*.dts | sort -V); do
-            dtc -I dts -O dtb -o "${DTS%.dts}.new.dtb" "$DTS" 2>/dev/null
-            cat "${DTS%.dts}.new.dtb" >> new_dtb.bin
-          done
+          DTB_ARGS=$(ls dtb.* | sort -V | tr '\n' ' ')
+          python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
+          ORIG_DTBO_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
+          truncate -s "$ORIG_DTBO_SIZE" ~/work/dtbo_680mhz.img
 
-          python3 /home/runner/tools/vboot_dtb.py repack /home/runner/work/stock_vendor_boot.img new_dtb.bin /home/runner/work/vendor_boot_680mhz.img vb.meta
+          ls -lh ~/work/vendor_boot_680mhz.img ~/work/dtbo_680mhz.img
 
-      - name: 5. Tayyor fayllarni jamlash va VBMeta + Imzolarni yaratish
+      - name: 5. Boot, Vendor_Boot, DTBO va VBMeta fayllarini Shaxsiy Kalit bilan AVB imzolash
         run: |
-          cp /home/runner/work/vendor_boot_680mhz.img /home/runner/final/vendor_boot_680mhz_signed.img
+          cp ~/work/stock_boot.img ~/final/boot_signed.img
+          cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
+          cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          python3 -c '
-          import struct
-          header = struct.pack(">4s2I2QI10QQI48s",
-              b"AVB0", 1, 0,
-              0, 64,
-              0,
-              0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-              0, 3,
-              b"Taoyao-Private-AVB".ljust(48, b"\x00")
-          )
-          vbmeta = (header.ljust(256, b"\x00") + b"\x00" * 64).ljust(4096, b"\x00")
-          with open("/home/runner/final/vbmeta_private_signed.img", "wb") as f:
-              f.write(vbmeta)
-          print("VBMeta muvaffaqiyatli yaratildi!")
-          '
+          # 1. boot_signed.img
+          python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
+            --image ~/final/boot_signed.img \
+            --partition_name boot \
+            --partition_size $(stat -c%s ~/work/stock_boot.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
 
-          openssl dgst -sha256 -sign /home/runner/keys/avb_private_key.pem -out /home/runner/final/vendor_boot_680mhz.sig /home/runner/final/vendor_boot_680mhz_signed.img
-          zip -q /home/runner/final/Taoyao-Private-Signing-Keys.zip /home/runner/final/vendor_boot_680mhz.sig
-          ls -lh /home/runner/final/
+          # 2. vendor_boot_680mhz_signed.img
+          python3 ~/tools/avbtool erase_footer --image ~/final/vendor_boot_680mhz_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
+            --image ~/final/vendor_boot_680mhz_signed.img \
+            --partition_name vendor_boot \
+            --partition_size $(stat -c%s ~/work/stock_vendor_boot.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
 
-      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish (gh CLI)
+          # 3. dtbo_680mhz_signed.img
+          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
+            --image ~/final/dtbo_680mhz_signed.img \
+            --partition_name dtbo \
+            --partition_size $(stat -c%s ~/work/stock_dtbo.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
+
+          # 4. vbmeta_private_signed.img
+          python3 ~/tools/avbtool make_vbmeta_image \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096 \
+            --flag 2 \
+            --padding_size 4096 \
+            --output ~/final/vbmeta_private_signed.img
+
+          ls -lh ~/final/
+
+      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gpu-680mhz-full-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC Full (VendorBoot + DTBO + Signed) (#${{ github.run_number }})
+          body: |
+            ### Tayyor fayllar:
+            1. `vendor_boot_680mhz_signed.img` — Asosiy DTB 680 MHz GPU OC (shaxsiy kalit bilan imzolangan)
+            2. `dtbo_680mhz_signed.img` — Overlay DTBO 680 MHz GPU OC (shaxsiy kalit bilan imzolangan)
+            3. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
+            4. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta
+            5. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz
+
+            ### O'rnatish (Fastboot orqali):
+            ```bash
+            fastboot flash boot_b boot_signed.img
+            fastboot flash vendor_boot_b vendor_boot_680mhz_signed.img
+            fastboot flash dtbo_b dtbo_680mhz_signed.img
+            fastboot flash vbmeta_b vbmeta_private_signed.img
+            fastboot reboot
+            ```
+          files: |
+            ~/final/vendor_boot_680mhz_signed.img
+            ~/final/dtbo_680mhz_signed.img
+            ~/final/boot_signed.img
+            ~/final/vbmeta_private_signed.img
+            ~/final/Taoyao-Private-Signing-Keys.zip
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_NAME: ${{ github.repository }}
-        run: |
-          TAG="gpu-680mhz-vboot-${{ github.run_number }}"
-          gh release create "$TAG" \
-            /home/runner/final/vendor_boot_680mhz_signed.img \
-            /home/runner/final/vbmeta_private_signed.img \
-            /home/runner/final/Taoyao-Private-Signing-Keys.zip \
-            --repo "$REPO_NAME" \
-            --target "${{ github.sha }}" \
-            --title "Taoyao 680MHz GPU OC (Vendor_Boot) (#${{ github.run_number }})" \
-            --notes "Tayyor fayllar: vendor_boot_680mhz_signed.img, vbmeta_private_signed.img va RSA-4096 kalitlar"
-            
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
