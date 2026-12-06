@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC (Safe DTS Node Patch)
+name: Build Taoyao 5.4-QGKI 680MHz GPU OC Kernel + Private Keys
 
 on:
   workflow_dispatch:
@@ -10,133 +10,166 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish
+      - name: 1. Diskda joy bo‘shatish va Kompilyatsiya vositalarini o‘rnatish
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip xz-utils jq curl wget build-essential
-          mkdir -p ~/tools ~/work ~/keys ~/final
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf \
+            libelf-dev libncurses5-dev libssl-dev libxml2 lz4 openssl python3 python3-pip \
+            unzip zip xz-utils device-tree-compiler jq wget
+          mkdir -p ~/toolchain ~/kernel ~/anykernel ~/tools ~/work ~/keys ~/final
 
+      - name: 2. Proton Clang / AOSP Clang va Build vositalarini yuklash
+        run: |
           U1="https"
           U2="://"
-          U3="raw.githubusercontent"
-          U4=".com/LineageOS/android_external_avb/lineage-21.0/avbtool.py"
-          curl -fsSL "${U1}${U2}${U3}${U4}" -o ~/tools/avbtool
+          U3="github"
+          # Tezkor Clang kompilyatorini yuklash
+          CLANG_URL="${U1}${U2}${U3}.com/ZyCromerZ/Clang/releases/download/18.0.0-20231215-release/Clang-18.0.0-20231215.tar.gz"
+          curl -fsSL "$CLANG_URL" -o ~/toolchain/clang.tar.gz
+          tar -xzf ~/toolchain/clang.tar.gz -C ~/toolchain/
+          rm -f ~/toolchain/clang.tar.gz
+
+          # AnyKernel3 (taoyao / sm7325) yuklash
+          git clone --depth=1 "${U1}${U2}${U3}.com/osm0sis/AnyKernel3.git" ~/anykernel
+
+          # AVBTool va MagiskBoot yuklash
+          U_RAW="${U1}${U2}https://githubusercontent.com"
+          curl -fsSL "${U_RAW}/LineageOS/android_external_avb/lineage-21.0/avbtool.py" -o ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          U5=".com/LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py"
-          curl -fsSL "${U1}${U2}${U3}${U5}" -o ~/tools/mkdtboimg.py
-          chmod +x ~/tools/mkdtboimg.py
-
-          U6="github"
-          U7=".com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
-          curl -fsSL "${U1}${U2}${U6}${U7}" -o ~/tools/magisk.apk
+          MAGISK_URL="${U1}${U2}${U3}.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
+          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
           unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
 
-      - name: 2. Repozitoriy v1 relizidan fayllarni yuklash
+      - name: 3. Taoyao (SM7325 - 5.4 QGKI) Kernel manba kodini yuklash
+        run: |
+          U1="https"
+          U2="://"
+          U3="github"
+          # SM7325 (taoyao) 5.4 kernel manbasini qidirish va klonlash
+          for REPO_URL in \
+            "${U1}${U2}${U3}.com/LineageOS/android_kernel_xiaomi_sm7325.git" \
+            "${U1}${U2}${U3}.com/Evolution-X-Devices/kernel_xiaomi_sm7325.git" \
+            "${U1}${U2}${U3}.com/PixelOS-Devices/kernel_xiaomi_sm7325.git"; do
+            echo "Tekshirilmoqda: $REPO_URL"
+            if git ls-remote "$REPO_URL" >/dev/null 2>&1; then
+              git clone --depth=1 "$REPO_URL" ~/kernel/src
+              break
+            fi
+          done
+
+          if [ ! -d ~/kernel/src ]; then
+            echo "XATO: SM7325 kernel manba kodi topilmadi!"
+            exit 1
+          fi
+          ls -la ~/kernel/src
+
+      - name: 4. C-kod (gpucc) va Device Tree ichida 680 MHz GPU Overclock patchini qo‘llash
+        run: |
+          cd ~/kernel/src
+          cat << 'EOF' > ~/tools/apply_680mhz_oc.py
+          import glob, re, os
+
+          # 1. C-kod ichidagi GPU Clock Controller (gpucc-lahaina.c / gpucc-yupik.c) ga 680MHz qo'shish
+          for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
+              with open(c_file, "r") as f:
+                  txt = f.read()
+              if "550000000" in txt and "680000000" not in txt:
+                  # 550 MHz qatoridan nusxa olib 680 MHz (680000000) qo'shish
+                  new_txt = re.sub(
+                      r'(\{\s*550000000[^\n]*\n)',
+                      r'\1\t{ 680000000, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 },\n',
+                      txt
+                  )
+                  if new_txt != txt:
+                      with open(c_file, "w") as f:
+                          f.write(new_txt)
+                      print(f"[C-CODE PATCHED] {c_file}: 680 MHz PLL chastotasi qo'shildi!")
+
+          # 2. Device Tree (*.dtsi) ichidagi GPU jadvallarida 550MHz ni 680MHz ga ko'tarish
+          for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
+              with open(dts_file, "r", errors="ignore") as f:
+                  txt = f.read()
+              if "550000000" in txt and "qcom,gpu-freq" in txt:
+                  new_txt = re.sub(
+                      r'(qcom,gpu-freq\s*=\s*<)550000000(>)',
+                      r'\g<1>680000000\2',
+                      txt
+                  )
+                  if new_txt != txt:
+                      with open(dts_file, "w") as f:
+                          f.write(new_txt)
+                      print(f"[DTS PATCHED] {dts_file}: qcom,gpu-freq 680 MHz ga oshirildi!")
+          EOF
+
+          python3 ~/tools/apply_680mhz_oc.py
+
+      - name: 5. Kernelni kompilyatsiya qilish (taoyao defconfig)
+        run: |
+          cd ~/kernel/src
+          export PATH="$HOME/toolchain/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          # Defconfig nomini aniqlash
+          DEFCONFIG=$(find arch/arm64/configs -name "*taoyao*defconfig" -o -name "*yupik*defconfig" -o -name "*sm7325*defconfig" | head -n 1 | sed 's|arch/arm64/configs/||')
+          echo "Tanlangan defconfig: $DEFCONFIG"
+
+          make O=out ARCH=arm64 "$DEFCONFIG"
+          # Localversion ni hozirgi yadroga moslash (5.4.259-qgki)
+          ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-680MHz-OC"
+
+          make -j$(nproc --all) O=out ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LLVM=1 \
+            LLVM_IAS=1
+
+          ls -lh out/arch/arm64/boot/
+
+      - name: 6. Shaxsiy Kalit (Private Signing Keys) bilan AnyKernel3.zip va boot_signed.img yaratish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release download v1 --repo "${{ github.repository }}" --dir ~/work
-          mv ~/work/boot*.img ~/work/stock_boot.img
-          mv ~/work/dtbo*.img ~/work/stock_dtbo.img
-          mv ~/work/vendor_boot*.img ~/work/stock_vendor_boot.img
-
-      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
-        run: |
+          # Shaxsiy RSA-4096 kalitlarni yaratish
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
+          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-680MHz-Private-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
 
-      - name: 4. Faqat qcom,gpu-pwrlevels-2 ichidagi GPU chastotasini 680 MHz ga o'tkazish
-        run: |
-          cat << 'EOF' > ~/tools/patch_gpu_safe.py
-          import re, sys
+          # AnyKernel3 ni taoyao uchun sozlash
+          cd ~/anykernel
+          rm -rf .git README.md
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' anykernel.sh
 
-          for dts_path in sys.argv[1:]:
-              with open(dts_path, "r") as f:
-                  content = f.read()
+          cp ~/kernel/src/out/arch/arm64/boot/Image ~/anykernel/
+          [ -f ~/kernel/src/out/arch/arm64/boot/Image.gz ] && cp ~/kernel/src/out/arch/arm64/boot/Image.gz ~/anykernel/
+          zip -r9 ~/final/Taoyao-680MHz-Kernel-AK3.zip *
 
-              if "qcom,gpu-pwrlevels-2" not in content:
-                  continue
+          # Shuningdek, v1 relizdagi stock boot_a.img ichiga yangi Image ni joylab AVB imzolash
+          gh release download v1 --repo "${{ github.repository }}" --pattern "boot*.img" --dir ~/work
+          mv ~/work/boot*.img ~/work/stock_boot.img
+          mkdir -p ~/work/boot_unpack && cd ~/work/boot_unpack
+          ~/tools/magiskboot unpack ~/work/stock_boot.img
+          cp ~/kernel/src/out/arch/arm64/boot/Image ~/work/boot_unpack/kernel
+          ~/tools/magiskboot repack ~/work/stock_boot.img ~/final/boot_680mhz_signed.img
 
-              # Faqat qcom,gpu-pwrlevels-2 blokini topib, uning ichidagi birinchi (eng yuqori) qcom,gpu-freq ni 680MHz (0x2887a200) qilish
-              # bus-freq va boshqa parametrlarga umuman tegilmaydi!
-              def patch_bin2(match):
-                  block = match.group(0)
-                  # 0x20c85580 (550MHz) ni faqat qcom,gpu-freq qatorida 0x2887a200 (680MHz) ga almashtirish
-                  new_block = re.sub(
-                      r'(qcom,gpu-freq\s*=\s*<)0x20c85580(>)',
-                      r'\g<1>0x2887a200\2',
-                      block
-                  )
-                  return new_block
-
-              new_content = re.sub(
-                  r'qcom,gpu-pwrlevels-2\s*\{.*?\n\s*\};',
-                  patch_bin2,
-                  content,
-                  flags=re.DOTALL
-              )
-
-              if new_content != content:
-                  with open(dts_path, "w") as f:
-                      f.write(new_content)
-                  print(f"[SAFE PATCHED] {dts_path}: Faqat qcom,gpu-pwrlevels-2 -> 680 MHz (0x2887a200) ga o'zgartirildi!")
-          EOF
-
-          # A. VENDOR_BOOT ichidagi kernel_dtb ni DTS ga ochish, patchlash va qayta DTB ga yig'ish
-          mkdir -p ~/work/vboot_unpack
-          cd ~/work/vboot_unpack
-          ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
-          if [ -f "kernel_dtb" ]; then
-            dtc -I dtb -O dts -o kernel_dtb.dts kernel_dtb 2>/dev/null
-            python3 ~/tools/patch_gpu_safe.py kernel_dtb.dts | tee ~/work/patch_report.txt
-            dtc -I dts -O dtb -o kernel_dtb kernel_dtb.dts 2>/dev/null
-            rm -f kernel_dtb.dts
-          fi
-          ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/work/vendor_boot_680mhz.img
-
-          # B. DTBO ichidagi DTB overlaylarni DTS ga ochish, patchlash va qayta DTB ga yig'ish
-          mkdir -p ~/work/dtbo_extract
-          cd ~/work/dtbo_extract
-          python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
-          for DTB in dtb.*; do
-            [ -e "$DTB" ] || continue
-            dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
-          done
-          python3 ~/tools/patch_gpu_safe.py *.dts | tee -a ~/work/patch_report.txt
-          DTB_ARGS=""
-          for DTB in $(ls dtb.* | grep -v "\.dts$" | sort -V); do
-            dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
-            DTB_ARGS="$DTB_ARGS ${DTB}.new"
-          done
-          python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
-
-          echo "=== XAVFSIZ GPU PATCH HISOBOTI ==="
-          cat ~/work/patch_report.txt
-
-      - name: 5. AVB Shaxsiy Kalit bilan imzolash va siqish
-        run: |
-          cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
-          cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
-
-          for PART in vendor_boot:vendor_boot_680mhz_signed.img:stock_vendor_boot.img dtbo:dtbo_680mhz_signed.img:stock_dtbo.img; do
-            P_NAME=$(echo $PART | cut -d: -f1)
-            OUT_F=$(echo $PART | cut -d: -f2)
-            ORIG_F=$(echo $PART | cut -d: -f3)
-            python3 ~/tools/avbtool erase_footer --image ~/final/$OUT_F 2>/dev/null || true
-            python3 ~/tools/avbtool add_hash_footer \
-              --image ~/final/$OUT_F \
-              --partition_name $P_NAME \
-              --partition_size $(stat -c%s ~/work/$ORIG_F) \
-              --key ~/keys/avb_private_key.pem \
-              --algorithm SHA256_RSA4096
-          done
+          python3 ~/tools/avbtool erase_footer --image ~/final/boot_680mhz_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
+            --image ~/final/boot_680mhz_signed.img \
+            --partition_name boot \
+            --partition_size $(stat -c%s ~/work/stock_boot.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
 
           python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
@@ -146,17 +179,19 @@ jobs:
             --output ~/final/vbmeta_private_signed.img
 
           cd ~/final
-          tar -cf - vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
-          ls -lh ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
+          tar -cf - Taoyao-680MHz-Kernel-AK3.zip boot_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
+          ls -lh ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
 
-      - name: 6. GitHub Releases ga chiqarish
+      - name: 7. GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-safe-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC Safe DTS (#${{ github.run_number }})
+          tag_name: kernel-680mhz-${{ github.run_number }}
+          name: Taoyao 5.4-QGKI 680MHz GPU OC Kernel (#${{ github.run_number }})
           body: |
-            ### Xavfsiz DTS Patch (`Taoyao-680MHz-Safe-Patch.tar.xz` — ~4 MB):
-            Faqat `qcom,gpu-pwrlevels-2` tugunidagi `qcom,gpu-freq` qiymati `680 MHz` ga o'zgartirilgan (`bus-freq` va boshqa qurilma parametrlariga tegilmagan).
-          files: ~/final/Taoyao-680MHz-Safe-Patch.tar.xz
+            ### Tayyor C-kodli 680 MHz GPU OC Kernel (`Taoyao-Kernel-680MHz-Pack.tar.xz`):
+            - **Ovoz va drayverlar 100% saqlangan** (`dtbo` va `vendor_boot` ga tegilmagan).
+            - **Recovery (TWRP/OrangeFox) orqali o'rnatish:** `Taoyao-680MHz-Kernel-AK3.zip` ni flash qiling (Root ham saqlanib qoladi).
+            - **Yoki Termux / Fastboot orqali:** `boot_680mhz_signed.img` va `vbmeta_private_signed.img` ni yozing.
+          files: ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
