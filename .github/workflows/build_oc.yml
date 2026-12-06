@@ -60,7 +60,6 @@ jobs:
             echo "XATO: Mos keluvchi kernel manba kodi topilmadi!"
             exit 1
           fi
-          head -n 5 ~/kernel/src/Makefile
 
       - name: 4. C-kod (gpucc) va Device Tree ichida 680 MHz GPU Overclock patchini qo‘llash
         run: |
@@ -100,7 +99,7 @@ jobs:
 
           python3 ~/tools/apply_680mhz_oc.py
 
-      - name: 5. Kernelni kompilyatsiya qilish (xiaomi-qgki_defconfig)
+      - name: 5. Kernelni kompilyatsiya qilish (xiaomi-qgki_defconfig + -Wno-error)
         run: |
           cd ~/kernel/src
           [ -d "$HOME/toolchain/bin" ] && export PATH="$HOME/toolchain/bin:$PATH"
@@ -117,16 +116,21 @@ jobs:
           make O=out ARCH=arm64 $CONFIGS
 
           ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-680MHz-OC"
-          ./scripts/config --file out/.config -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL
+          ./scripts/config --file out/.config -d LTO_CLANG -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d WERROR
           make O=out ARCH=arm64 olddefconfig
 
-          make -j$(nproc --all) O=out ARCH=arm64 \
+          if ! make -j$(nproc --all) O=out ARCH=arm64 \
             CC=clang \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             LLVM=1 \
-            LLVM_IAS=1
+            LLVM_IAS=1 \
+            KCFLAGS="-Wno-error" > ~/build.log 2>&1; then
+            echo "=== XATO TOPILDI (build.log dan) ==="
+            grep -iE "error:|undefined reference" ~/build.log | tail -n 30
+            exit 1
+          fi
 
           ls -lh out/arch/arm64/boot/
 
