@@ -27,9 +27,10 @@ jobs:
           curl -fsSL "${U1}${U2}${U3}${U5}" -o ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
 
-          U_API="${U1}${U2}https://github.com"
-          MAGISK_URL=$(curl -s "$U_API" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
-          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
+          # Magisk v28.1 ni API siz to'g'ridan-to'g'ri yuklash
+          U6="github"
+          U7=".com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
+          curl -fsSL "${U1}${U2}${U6}${U7}" -o ~/tools/magisk.apk
           unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
@@ -40,7 +41,7 @@ jobs:
           U1="https"
           U2="://"
           U_REL="${U1}${U2}https://github.com{REPO}/releases/tags/v1"
-          ASSETS_JSON=$(curl -s "$U_REL")
+          ASSETS_JSON=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "$U_REL")
 
           BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^boot.*\\.img$")) | .browser_download_url' | head -n 1)
           DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
@@ -70,11 +71,9 @@ jobs:
 
       - name: 4. Vendor_Boot va DTBO ichida Adreno 642L GPU ni 680 MHz ga Overclock qilish
         run: |
-          # GPU 550MHz (0x20c85580) va 490MHz (0x1d34d600) ni 680MHz (0x2887a200) ga o'tkazuvchi universal skript
           cat << 'EOF' > ~/tools/patch_dtb_binary.py
           import sys, struct
 
-          # Big-Endian 32-bit qiymatlar (DTB formatida shunday saqlanadi)
           FREQ_550 = struct.pack(">I", 550000000) # 0x20c85580
           FREQ_490 = struct.pack(">I", 490000000) # 0x1d34d600
           FREQ_680 = struct.pack(">I", 680000000) # 0x2887a200
@@ -173,15 +172,6 @@ jobs:
             3. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
             4. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta
             5. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz
-
-            ### O'rnatish (Fastboot orqali):
-            ```bash
-            fastboot flash boot_b boot_signed.img
-            fastboot flash vendor_boot_b vendor_boot_680mhz_signed.img
-            fastboot flash dtbo_b dtbo_680mhz_signed.img
-            fastboot flash vbmeta_b vbmeta_private_signed.img
-            fastboot reboot
-            ```
           files: |
             ~/final/vendor_boot_680mhz_signed.img
             ~/final/dtbo_680mhz_signed.img
