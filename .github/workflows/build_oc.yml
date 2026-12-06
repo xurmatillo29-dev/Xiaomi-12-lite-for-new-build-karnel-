@@ -1,1 +1,188 @@
+name: Build Taoyao 680MHz GPU OC + Private Signing Keys
 
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, Python)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
+          mkdir -p ~/tools ~/work ~/keys ~/final
+
+          # Android avbtool (AVB imzolash uchun) yuklash
+          wget -q "https://googlesource.com" -O - | base64 -d > ~/tools/avbtool
+          chmod +x ~/tools/avbtool
+
+          # mkdtboimg (DTBO ochish va yig'ish uchun) yuklash
+          wget -q "https://googlesource.com" -O - | base64 -d > ~/tools/mkdtboimg.py
+          chmod +x ~/tools/mkdtboimg.py
+
+          # magiskboot yuklash
+          MAGISK_URL=$(curl -s "https://github.com" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
+          wget -q "$MAGISK_URL" -O ~/tools/magisk.apk
+          unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
+          mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
+          chmod +x ~/tools/magiskboot
+
+      - name: 2. Repozitoriy v1 relizidan boot_a.img va dtbo_b.img ni yuklash
+        run: |
+          REPO="${{ github.repository }}"
+          echo "Repozitoriy: $REPO"
+          ASSETS_JSON=$(curl -s "https://github.com{REPO}/releases/tags/v1")
+
+          BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("boot.*\\.img$")) | .browser_download_url' | head -n 1)
+          DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
+
+          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ]; then
+            echo "XATO: v1 relizida boot yoki dtbo fayli topilmadi!"
+            exit 1
+          fi
+
+          wget -q "$BOOT_URL" -O ~/work/stock_boot.img
+          wget -q "$DTBO_URL" -O ~/work/stock_dtbo.img
+          ls -lh ~/work/
+
+      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
+        run: |
+          cd ~/keys
+          # 1. AVB (boot / dtbo / vbmeta) uchun RSA-4096 shaxsiy kalit
+          openssl genrsa -out avb_private_key.pem 4096
+          ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
+
+          # 2. X.509 Sertifikat (Kernel/ZIP signing uchun)
+          openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
+          openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
+
+          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
+          ls -lh ~/keys/
+
+      - name: 4. DTBO ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
+        run: |
+          mkdir -p ~/work/dtbo_extract ~/work/dts
+          cd ~/work/dtbo_extract
+
+          # DTBO ni alohida DTB qismlariga ajratish
+          python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
+
+          cat << 'EOF' > ~/tools/patch_gpu_680.py
+          import re, sys, glob
+
+          for dts_file in sorted(glob.glob("*.dts")):
+              with open(dts_file, "r") as f:
+                  content = f.read()
+
+              if "qcom,gpu-pwrlevels" not in content:
+                  continue
+
+              print(f"GPU jadvali topildi: {dts_file}")
+
+              # Mavjud eng yuqori GPU chastotasini 680 MHz (0x2887a200 = 680000000 Hz) ga oshirish
+              # Adreno 642L standart max: 490MHz (0x1d34d600) yoki 550MHz (0x20c85580)
+              def boost_gpu(match):
+                  block = match.group(0)
+                  # qcom,gpu-freq = <0x...>; qatoridagi birinchi (eng yuqori) chastotani 680MHz qilish
+                  block_new = re.sub(
+                      r'(qcom,gpu-pwrlevel@0\s*\{[^}]*?qcom,gpu-freq\s*=\s*<)0x[0-9a-fA-F]+(>)',
+                      r'\g<1>0x2887a200\2',
+                      block,
+                      flags=re.DOTALL
+                  )
+                  return block_new
+
+              new_content = re.sub(r'qcom,gpu-pwrlevels\s*\{.*?\};', boost_gpu, content, flags=re.DOTALL)
+
+              # Agar max-freq ham cheklangan bo'lsa, uni ham 680MHz ga ko'tarish
+              new_content = re.sub(r'(qcom,max-freq\s*=\s*<)0x[0-9a-fA-F]+(>)', r'\g<1>0x2887a200\2', new_content)
+
+              if new_content != content:
+                  with open(dts_file, "w") as f:
+                      f.write(new_content)
+                  print(f"MUVAFFAQIYATLI: {dts_file} da GPU 680 MHz (0x2887a200) ga sozlandi!")
+          EOF
+
+          # Barcha DTB fayllarni DTS (matn) ga o'girish, GPU ni 680MHz qilish va qayta DTB ga yig'ish
+          for DTB in dtb.*; do
+            [ -e "$DTB" ] || continue
+            dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
+          done
+
+          python3 ~/tools/patch_gpu_680.py
+
+          DTB_ARGS=""
+          for DTB in $(ls dtb.* | grep -v "\.dts$" | sort -V); do
+            dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
+            DTB_ARGS="$DTB_ARGS ${DTB}.new"
+          done
+
+          python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
+          # Asl DTBO hajmiga tenglashtirish (24 MB)
+          ORIG_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
+          truncate -s "$ORIG_SIZE" ~/work/dtbo_680mhz.img
+          ls -lh ~/work/dtbo_680mhz.img
+
+      - name: 5. Boot, DTBO va VBMeta fayllarini Shaxsiy Kalit bilan AVB imzolash
+        run: |
+          cp ~/work/stock_boot.img ~/final/boot_signed.img
+          cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
+
+          # Avval eski AVB footerlarni tozalab, shaxsiy RSA-4096 kalit bilan yangidan imzolash
+          ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
+          ~/tools/avbtool add_hash_footer \
+            --image ~/final/boot_signed.img \
+            --partition_name boot \
+            --partition_size $(stat -c%s ~/work/stock_boot.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
+
+          ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
+          ~/tools/avbtool add_hash_footer \
+            --image ~/final/dtbo_680mhz_signed.img \
+            --partition_name dtbo \
+            --partition_size $(stat -c%s ~/work/stock_dtbo.img) \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096
+
+          # Shaxsiy kalitga mos yangi vbmeta yaratish (bootloop bo'lmasligi uchun)
+          ~/tools/avbtool make_vbmeta_image \
+            --key ~/keys/avb_private_key.pem \
+            --algorithm SHA256_RSA4096 \
+            --flag 2 \
+            --padding_size 4096 \
+            --output ~/final/vbmeta_private_signed.img
+
+          ls -lh ~/final/
+
+      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gpu-680mhz-oc-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC + Private Signed (#${{ github.run_number }})
+          body: |
+            ### Tayyor fayllar:
+            1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock (shaxsiy kalit bilan imzolangan)
+            2. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
+            3. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta (bootloop oldini olish uchun)
+            4. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz (saqlab qo'ying!)
+
+            ### O'rnatish (Fastboot orqali):
+            ```bash
+            fastboot flash boot_b boot_signed.img
+            fastboot flash dtbo_b dtbo_680mhz_signed.img
+            fastboot flash vbmeta_b vbmeta_private_signed.img
+            fastboot reboot
+            ```
+          files: |
+            ~/final/dtbo_680mhz_signed.img
+            ~/final/boot_signed.img
+            ~/final/vbmeta_private_signed.img
+            ~/final/Taoyao-Private-Signing-Keys.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
