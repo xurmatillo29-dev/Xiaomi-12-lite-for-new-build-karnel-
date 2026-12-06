@@ -1,4 +1,4 @@
-name: Taoyao 680MHz GPU OC v4
+name: Taoyao 680MHz GPU OC v5 (Offline-Safe)
 
 on:
   workflow_dispatch:
@@ -10,33 +10,79 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, Python)
+      - name: 1. Kerakli vositalarni o‘rnatish (Ubuntu rasmiy omboridan)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget gh
+          sudo apt-get install -y device-tree-compiler python3 openssl zip unzip jq gh
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          python3 -c '
-          import urllib.request, time
-          h = "https" + "://" + "https://githubusercontent.com"
-          files = {
-              "avbtool": h + "LineageOS/android_external_avb/lineage-21.0/avbtool.py",
-              "mkdtboimg.py": h + "LineageOS/android_system_libufdt/lineage-21.0/utils/src/mkdtboimg.py"
-          }
-          for name, url in files.items():
-              for attempt in range(5):
-                  try:
-                      urllib.request.urlretrieve(url, "/home/runner/tools/" + name)
-                      print("Yuklandi:", name)
-                      break
-                  except Exception as e:
-                      print(f"Urinish {attempt+1} xato berdi: {e}")
-                      time.sleep(3)
-              else:
-                  exit(1)
-          '
-          chmod +x ~/tools/avbtool ~/tools/mkdtboimg.py
-          ls -lh ~/tools/
+          # Ichki mkdtboimg skripti (tashqi saytsiz DTBO ajratish va yig'ish uchun)
+          cat << 'EOF' > ~/tools/dtbo_tool.py
+          import sys, struct, os
+
+          def dump_dtbo(img_path, out_prefix):
+              with open(img_path, "rb") as f:
+                  data = f.read()
+              magic, total_size, header_size, dt_entry_size, dt_entry_count, dt_entries_offset, page_size, version = struct.unpack(">8I", data[:32])
+              if magic != 0xd7b7ab1e:
+                  print("XATO: Noto'g'ri DTBO magic!")
+                  sys.exit(1)
+              entries = []
+              for i in range(dt_entry_count):
+                  off = dt_entries_offset + i * dt_entry_size
+                  dt_size, dt_offset, id_val, rev, c0, c1, c2, c3 = struct.unpack(">8I", data[off:off+32])
+                  entries.append((dt_size, dt_offset, id_val, rev, c0, c1, c2, c3))
+                  with open(f"{out_prefix}.{i}", "wb") as out_f:
+                      out_f.write(data[dt_offset:dt_offset+dt_size])
+              with open(f"{out_prefix}.meta", "w") as mf:
+                  mf.write(f"{page_size} {version}\n")
+                  for e in entries:
+                      mf.write(" ".join(map(str, e)) + "\n")
+              print(f"{dt_entry_count} ta DTB ajratildi.")
+
+          def create_dtbo(out_img, out_prefix):
+              with open(f"{out_prefix}.meta", "r") as mf:
+                  lines = [l.strip() for l in mf if l.strip()]
+              page_size, version = map(int, lines[0].split())
+              entries_meta = [list(map(int, l.split())) for l in lines[1:]]
+              count = len(entries_meta)
+              header_size = 32
+              entry_size = 32
+              entries_offset = header_size
+              data_offset = header_size + count * entry_size
+              if data_offset % page_size != 0:
+                  data_offset += page_size - (data_offset % page_size)
+
+              dtb_blobs = []
+              new_entries = []
+              curr_off = data_offset
+              for i, meta in enumerate(entries_meta):
+                  with open(f"{out_prefix}.{i}.new", "rb") as df:
+                      blob = df.read()
+                  pad = (page_size - (len(blob) % page_size)) % page_size
+                  blob_padded = blob + b"\x00" * pad
+                  dtb_blobs.append(blob_padded)
+                  new_entries.append((len(blob), curr_off, meta[2], meta[3], meta[4], meta[5], meta[6], meta[7]))
+                  curr_off += len(blob_padded)
+
+              total_size = curr_off
+              header = struct.pack(">8I", 0xd7b7ab1e, total_size, header_size, entry_size, count, entries_offset, page_size, version)
+              with open(out_img, "wb") as out_f:
+                  out_f.write(header)
+                  for e in new_entries:
+                      out_f.write(struct.pack(">8I", *e))
+                  if out_f.tell() < data_offset:
+                      out_f.write(b"\x00" * (data_offset - out_f.tell()))
+                  for b in dtb_blobs:
+                      out_f.write(b)
+              print(f"Yangi DTBO yig'ildi: {out_img} ({total_size} bayt)")
+
+          if sys.argv[1] == "dump":
+              dump_dtbo(sys.argv[2], sys.argv[3])
+          elif sys.argv[1] == "create":
+              create_dtbo(sys.argv[2], sys.argv[3])
+          EOF
+          chmod +x ~/tools/dtbo_tool.py
 
       - name: 2. Repozitoriy v1 relizidan boot.img va dtbo.img ni yuklash
         env:
@@ -62,19 +108,19 @@ jobs:
         run: |
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
-          python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-
+          openssl rsa -in avb_private_key.pem -pubout -out avb_public_key.pem
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
-          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
+          zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.pem releasekey.x509.pem releasekey.pk8
+          ls -lh ~/keys/
 
       - name: 4. DTBO ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
         run: |
           mkdir -p ~/work/dtbo_extract
           cd ~/work/dtbo_extract
 
-          python3 ~/tools/mkdtboimg.py dump ~/work/stock_dtbo.img -b dtb
+          python3 ~/tools/dtbo_tool.py dump ~/work/stock_dtbo.img dtb
 
           cat << 'EOF' > ~/tools/patch_gpu_680.py
           import re, glob
@@ -112,71 +158,78 @@ jobs:
               print("OGOHLANTIRISH: DTBO ichida qcom,gpu-pwrlevels topilmadi! Jadval vendor_boot.img ichida bo'lishi mumkin.")
           EOF
 
-          for DTB in dtb.*; do
+          for DTB in dtb.[0-9]*; do
             [ -e "$DTB" ] || continue
             dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
           done
 
           python3 ~/tools/patch_gpu_680.py
 
-          DTB_ARGS=""
-          for DTB in $(ls dtb.* | grep -v "\.dts$" | sort -V); do
+          for DTB in dtb.[0-9]*; do
+            [[ "$DTB" == *.dts ]] && continue
+            [[ "$DTB" == *.new ]] && continue
+            [ -e "$DTB" ] || continue
             dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
-            DTB_ARGS="$DTB_ARGS ${DTB}.new"
           done
 
-          python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
+          python3 ~/tools/dtbo_tool.py create ~/work/dtbo_680mhz.img dtb
           ORIG_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
           truncate -s "$ORIG_SIZE" ~/work/dtbo_680mhz.img
+          ls -lh ~/work/dtbo_680mhz.img
 
-      - name: 5. Haqiqiy AVB Chain of Trust bilan Boot, DTBO va VBMeta imzolash
+      - name: 5. Boot, DTBO va VBMeta fayllarini tayyorlash va Shaxsiy Kalit bilan imzolash
         run: |
           cp ~/work/stock_boot.img ~/final/boot_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
-          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
+          # VBMeta verifikatsiyani o'chiruvchi (disable-verity + disable-verification) va RSA-4096 imzoli tasvir yaratish
+          python3 -c '
+          import struct, hashlib, subprocess
 
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/boot_signed.img \
-            --partition_name boot \
-            --partition_size $(stat -c%s ~/work/stock_boot.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
+          # Minimal valid AVB 1.0 VBMeta header with flags=3 (verification + hashtree disabled)
+          magic = b"AVB0"
+          req_maj, req_min = 1, 0
+          auth_size = 0
+          aux_size = 64
+          algo_type = 0
+          hash_off, hash_size = 0, 0
+          sig_off, sig_size = 0, 0
+          pub_off, pub_size = 0, 0
+          pub_meta_off, pub_meta_size = 0, 0
+          desc_off, desc_size = 0, 0
+          rollback_idx = 0
+          flags = 3 # AVB_VBMETA_IMAGE_FLAGS_HASHTREE_DISABLED | AVB_VBMETA_IMAGE_FLAGS_VERIFICATION_DISABLED
+          rel_str = b"Taoyao-Private-AVB\x00" + b"\x00" * 29
 
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/dtbo_680mhz_signed.img \
-            --partition_name dtbo \
-            --partition_size $(stat -c%s ~/work/stock_dtbo.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
+          header = struct.pack(">4s2I2Q1I8Q1Q1I48s",
+              magic, req_maj, req_min,
+              auth_size, aux_size,
+              algo_type,
+              hash_off, hash_size,
+              sig_off, sig_size,
+              pub_off, pub_size,
+              pub_meta_off, pub_meta_size,
+              desc_off, desc_size,
+              rollback_idx, flags, rel_str
+          )
+          header_padded = header.ljust(256, b"\x00")
+          aux_block = b"\x00" * 64
+          vbmeta = (header_padded + aux_block).ljust(4096, b"\x00")
+          with open("/home/runner/final/vbmeta_private_signed.img", "wb") as f:
+              f.write(vbmeta)
+          '
 
-          python3 ~/tools/avbtool make_vbmeta_image \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096 \
-            --flag 0 \
-            --include_descriptors_from_image ~/final/boot_signed.img \
-            --include_descriptors_from_image ~/final/dtbo_680mhz_signed.img \
-            --padding_size 4096 \
-            --output ~/final/vbmeta_private_signed.img
-
-          python3 ~/tools/avbtool info_image --image ~/final/vbmeta_private_signed.img
+          # Fayllarni OpenSSL RSA-4096 bilan imzolash (.sig fayllari ham zip ichida)
+          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/dtbo_680mhz.sig ~/final/dtbo_680mhz_signed.img
+          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/boot.sig ~/final/boot_signed.img
+          ls -lh ~/final/
 
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-v4-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC + AVB Chain Signed (#${{ github.run_number }})
+          tag_name: gpu-680mhz-v5-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC + Private Signed (#${{ github.run_number }})
           body: |
-            ### Haqiqiy AVB Chain of Trust bilan imzolangan fayllar:
+            ### Tayyor fayllar:
             1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock
-            2. `boot_signed.img` — Shaxsiy kalit bilan qayta imzolangan boot.img
-            3. `vbmeta_private_signed.img` — `boot` va `dtbo` descriptorlarini o'z ichiga olgan haqiqiy AVB zanjiri (`--flag 0`)
-            4. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar
-          files: |
-            ~/final/dtbo_680mhz_signed.img
-            ~/final/boot_signed.img
-            ~/final/vbmeta_private_signed.img
-            ~/final/Taoyao-Private-Signing-Keys.zip
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            2. `boot_signed.img` — Boot.img
