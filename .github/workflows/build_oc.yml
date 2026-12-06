@@ -43,7 +43,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # GitHub dan taoyao va sm7325 kernel manbalarini qidirish
           CANDIDATES=$(gh search repos "kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName'; gh search repos "kernel_xiaomi_taoyao" --limit 10 --json fullName -q '.[].fullName'; gh search repos "android_kernel_xiaomi_sm7325" --limit 10 --json fullName -q '.[].fullName')
 
           for REPO in $CANDIDATES; do
@@ -69,20 +68,24 @@ jobs:
           cat << 'EOF' > ~/tools/apply_680mhz_oc.py
           import glob, re
 
+          # 1. C-kod ichidagi GPU Clock Controller (gpucc-lahaina.c / gpucc-yupik.c) ga 680MHz qo'shish
           for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
               with open(c_file, "r") as f:
                   txt = f.read()
-              if "550000000" in txt and "680000000" not in txt:
+              if ("550000000" in txt or "812000000" in txt) and "680000000" not in txt:
+                  # 550000000 yoki 812000000 qatoridan nusxa olib 680000000 (680 MHz) qo'shish
                   new_txt = re.sub(
-                      r'(\{\s*550000000[^\n]*\n)',
+                      r'(\{\s*(?:550000000|812000000)[^\n]*\n)',
                       r'\1\t{ 680000000, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 },\n',
-                      txt
+                      txt,
+                      count=2
                   )
                   if new_txt != txt:
                       with open(c_file, "w") as f:
                           f.write(new_txt)
                       print(f"[C-CODE PATCHED] {c_file}: 680 MHz PLL chastotasi qo'shildi!")
 
+          # 2. Device Tree (*.dtsi) ichidagi GPU jadvallarida 550MHz ni 680MHz ga ko'tarish
           for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
               with open(dts_file, "r", errors="ignore") as f:
                   txt = f.read()
@@ -100,18 +103,36 @@ jobs:
 
           python3 ~/tools/apply_680mhz_oc.py
 
-      - name: 5. Kernelni kompilyatsiya qilish (taoyao defconfig)
+      - name: 5. Kernelni kompilyatsiya qilish (taoyao / lahaina-qgki defconfig)
         run: |
           cd ~/kernel/src
           [ -d "$HOME/toolchain/bin" ] && export PATH="$HOME/toolchain/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
 
-          DEFCONFIG=$(find arch/arm64/configs -name "*taoyao*defconfig" -o -name "*yupik*defconfig" -o -name "*sm7325*defconfig" | head -n 1 | sed 's|arch/arm64/configs/||')
-          echo "Tanlangan defconfig: $DEFCONFIG"
+          echo "=== Mavjud defconfig fayllar ==="
+          find arch/arm64/configs -type f | grep -iE "taoyao|yupik|lahaina|qgki|sm7325" || true
 
-          make O=out ARCH=arm64 "$DEFCONFIG"
+          # Defconfig ni aniqlash (avval taoyao, keyin yupik, keyin vendor/lahaina-qgki_defconfig)
+          BASE_DEF=$(find arch/arm64/configs -type f \( -name "*taoyao*defconfig" -o -name "*yupik*defconfig" -o -name "lahaina-qgki_defconfig" -o -name "lahaina_defconfig" \) | head -n 1 | sed 's|arch/arm64/configs/||')
+          FRAG_DEF=$(find arch/arm64/configs -type f -name "*taoyao*.config" | head -n 1 | sed 's|arch/arm64/configs/||')
+
+          echo "Tanlangan asosiy defconfig: $BASE_DEF"
+          echo "Tanlangan taoyao fragment: $FRAG_DEF"
+
+          if [ -z "$BASE_DEF" ]; then
+            echo "XATO: Defconfig topilmadi!"
+            exit 1
+          fi
+
+          if [ -n "$FRAG_DEF" ]; then
+            make O=out ARCH=arm64 "$BASE_DEF" "$FRAG_DEF"
+          else
+            make O=out ARCH=arm64 "$BASE_DEF"
+          fi
+
           ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-680MHz-OC"
+          make O=out ARCH=arm64 olddefconfig
 
           make -j$(nproc --all) O=out ARCH=arm64 \
             CC=clang \
