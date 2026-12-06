@@ -16,21 +16,29 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf \
             libelf-dev libncurses5-dev libssl-dev libxml2 lz4 openssl python3 python3-pip \
-            unzip zip xz-utils device-tree-compiler jq wget
+            unzip zip xz-utils device-tree-compiler jq wget clang lld llvm binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
           mkdir -p ~/toolchain ~/kernel ~/anykernel ~/tools ~/work ~/keys ~/final
 
-      - name: 2. Proton Clang / AOSP Clang va Build vositalarini yuklash
+      - name: 2. ZyCromerZ Clang (Latest) va Build vositalarini yuklash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           U1="https"
           U2="://"
           U3="github"
-          # Tezkor Clang kompilyatorini yuklash
-          CLANG_URL="${U1}${U2}${U3}.com/ZyCromerZ/Clang/releases/download/18.0.0-20231215-release/Clang-18.0.0-20231215.tar.gz"
-          curl -fsSL "$CLANG_URL" -o ~/toolchain/clang.tar.gz
-          tar -xzf ~/toolchain/clang.tar.gz -C ~/toolchain/
-          rm -f ~/toolchain/clang.tar.gz
+          
+          # ZyCromerZ Clang oxirgi relizini API orqali topib yuklash
+          CLANG_URL=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "${U1}${U2}https://github.com" | jq -r '.assets[] | select(.name | test("Clang-.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          if [ -n "$CLANG_URL" ] && [ "$CLANG_URL" != "null" ]; then
+            echo "Clang yuklanmoqda: $CLANG_URL"
+            curl -fsSL "$CLANG_URL" -o ~/toolchain/clang.tar.gz
+            tar -xzf ~/toolchain/clang.tar.gz -C ~/toolchain/
+            rm -f ~/toolchain/clang.tar.gz
+          else
+            echo "Zaxira tizim Clang ishlatiladi."
+          fi
 
-          # AnyKernel3 (taoyao / sm7325) yuklash
+          # AnyKernel3 yuklash
           git clone --depth=1 "${U1}${U2}${U3}.com/osm0sis/AnyKernel3.git" ~/anykernel
 
           # AVBTool va MagiskBoot yuklash
@@ -49,7 +57,6 @@ jobs:
           U1="https"
           U2="://"
           U3="github"
-          # SM7325 (taoyao) 5.4 kernel manbasini qidirish va klonlash
           for REPO_URL in \
             "${U1}${U2}${U3}.com/LineageOS/android_kernel_xiaomi_sm7325.git" \
             "${U1}${U2}${U3}.com/Evolution-X-Devices/kernel_xiaomi_sm7325.git" \
@@ -73,12 +80,10 @@ jobs:
           cat << 'EOF' > ~/tools/apply_680mhz_oc.py
           import glob, re, os
 
-          # 1. C-kod ichidagi GPU Clock Controller (gpucc-lahaina.c / gpucc-yupik.c) ga 680MHz qo'shish
           for c_file in glob.glob("drivers/clk/qcom/gpucc-*.c"):
               with open(c_file, "r") as f:
                   txt = f.read()
               if "550000000" in txt and "680000000" not in txt:
-                  # 550 MHz qatoridan nusxa olib 680 MHz (680000000) qo'shish
                   new_txt = re.sub(
                       r'(\{\s*550000000[^\n]*\n)',
                       r'\1\t{ 680000000, P_GPU_CC_PLL0_OUT_MAIN, 1, 0, 0 },\n',
@@ -89,7 +94,6 @@ jobs:
                           f.write(new_txt)
                       print(f"[C-CODE PATCHED] {c_file}: 680 MHz PLL chastotasi qo'shildi!")
 
-          # 2. Device Tree (*.dtsi) ichidagi GPU jadvallarida 550MHz ni 680MHz ga ko'tarish
           for dts_file in glob.glob("arch/arm64/boot/dts/**/*.dts*", recursive=True):
               with open(dts_file, "r", errors="ignore") as f:
                   txt = f.read()
@@ -110,16 +114,14 @@ jobs:
       - name: 5. Kernelni kompilyatsiya qilish (taoyao defconfig)
         run: |
           cd ~/kernel/src
-          export PATH="$HOME/toolchain/bin:$PATH"
+          [ -d "$HOME/toolchain/bin" ] && export PATH="$HOME/toolchain/bin:$PATH"
           export ARCH=arm64
           export SUBARCH=arm64
 
-          # Defconfig nomini aniqlash
           DEFCONFIG=$(find arch/arm64/configs -name "*taoyao*defconfig" -o -name "*yupik*defconfig" -o -name "*sm7325*defconfig" | head -n 1 | sed 's|arch/arm64/configs/||')
           echo "Tanlangan defconfig: $DEFCONFIG"
 
           make O=out ARCH=arm64 "$DEFCONFIG"
-          # Localversion ni hozirgi yadroga moslash (5.4.259-qgki)
           ./scripts/config --file out/.config --set-str LOCALVERSION "-qgki-680MHz-OC"
 
           make -j$(nproc --all) O=out ARCH=arm64 \
@@ -136,7 +138,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Shaxsiy RSA-4096 kalitlarni yaratish
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
@@ -144,7 +145,6 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
 
-          # AnyKernel3 ni taoyao uchun sozlash
           cd ~/anykernel
           rm -rf .git README.md
           sed -i 's/do.devicecheck=1/do.devicecheck=0/g' anykernel.sh
@@ -155,7 +155,6 @@ jobs:
           [ -f ~/kernel/src/out/arch/arm64/boot/Image.gz ] && cp ~/kernel/src/out/arch/arm64/boot/Image.gz ~/anykernel/
           zip -r9 ~/final/Taoyao-680MHz-Kernel-AK3.zip *
 
-          # Shuningdek, v1 relizdagi stock boot_a.img ichiga yangi Image ni joylab AVB imzolash
           gh release download v1 --repo "${{ github.repository }}" --pattern "boot*.img" --dir ~/work
           mv ~/work/boot*.img ~/work/stock_boot.img
           mkdir -p ~/work/boot_unpack && cd ~/work/boot_unpack
@@ -190,7 +189,7 @@ jobs:
           body: |
             ### Tayyor C-kodli 680 MHz GPU OC Kernel (`Taoyao-Kernel-680MHz-Pack.tar.xz`):
             - **Ovoz va drayverlar 100% saqlangan** (`dtbo` va `vendor_boot` ga tegilmagan).
-            - **Recovery (TWRP/OrangeFox) orqali o'rnatish:** `Taoyao-680MHz-Kernel-AK3.zip` ni flash qiling (Root ham saqlanib qoladi).
+            - **Recovery (TWRP/OrangeFox) orqali o'rnatish:** `Taoyao-680MHz-Kernel-AK3.zip` ni flash qiling.
             - **Yoki Termux / Fastboot orqali:** `boot_680mhz_signed.img` va `vbmeta_private_signed.img` ni yozing.
           files: ~/final/Taoyao-Kernel-680MHz-Pack.tar.xz
         env:
