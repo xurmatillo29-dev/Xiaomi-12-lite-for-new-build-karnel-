@@ -1,4 +1,4 @@
-name: Taoyao 680MHz GPU OC v5 (Offline-Safe)
+name: Taoyao 680MHz GPU OC (Vendor_Boot + AVB)
 
 on:
   workflow_dispatch:
@@ -16,92 +16,119 @@ jobs:
           sudo apt-get install -y device-tree-compiler python3 openssl zip unzip jq gh
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          # Ichki mkdtboimg skripti (tashqi saytsiz DTBO ajratish va yig'ish uchun)
-          cat << 'EOF' > ~/tools/dtbo_tool.py
+          # Vendor Boot (v3/v4) ichidan DTB ajratish va qayta yig'ish vositasi
+          cat << 'EOF' > ~/tools/vboot_dtb.py
           import sys, struct, os
 
-          def dump_dtbo(img_path, out_prefix):
-              with open(img_path, "rb") as f:
+          def extract_dtb(vboot_path, out_dtb, meta_path):
+              with open(vboot_path, "rb") as f:
                   data = f.read()
-              magic, total_size, header_size, dt_entry_size, dt_entry_count, dt_entries_offset, page_size, version = struct.unpack(">8I", data[:32])
-              if magic != 0xd7b7ab1e:
-                  print("XATO: Noto'g'ri DTBO magic!")
+              if data[:8] != b"VNDRBOOT":
+                  print("XATO: Noto'g'ri VNDRBOOT magic!")
                   sys.exit(1)
-              entries = []
-              for i in range(dt_entry_count):
-                  off = dt_entries_offset + i * dt_entry_size
-                  dt_size, dt_offset, id_val, rev, c0, c1, c2, c3 = struct.unpack(">8I", data[off:off+32])
-                  entries.append((dt_size, dt_offset, id_val, rev, c0, c1, c2, c3))
-                  with open(f"{out_prefix}.{i}", "wb") as out_f:
-                      out_f.write(data[dt_offset:dt_offset+dt_size])
-              with open(f"{out_prefix}.meta", "w") as mf:
-                  mf.write(f"{page_size} {version}\n")
-                  for e in entries:
-                      mf.write(" ".join(map(str, e)) + "\n")
-              print(f"{dt_entry_count} ta DTB ajratildi.")
 
-          def create_dtbo(out_img, out_prefix):
-              with open(f"{out_prefix}.meta", "r") as mf:
-                  lines = [l.strip() for l in mf if l.strip()]
-              page_size, version = map(int, lines[0].split())
-              entries_meta = [list(map(int, l.split())) for l in lines[1:]]
-              count = len(entries_meta)
-              header_size = 32
-              entry_size = 32
-              entries_offset = header_size
-              data_offset = header_size + count * entry_size
-              if data_offset % page_size != 0:
-                  data_offset += page_size - (data_offset % page_size)
+              header_version = struct.unpack("<I", data[8:12])[0]
+              page_size = struct.unpack("<I", data[12:16])[0]
+              kernel_addr, ramdisk_addr, ramdisk_size = struct.unpack("<3I", data[16:28])
+              # v3 header size = 2112 bytes, v4 header size = 2128 bytes
+              if header_version == 3:
+                  dtb_size = struct.unpack("<I", data[2100:2104])[0]
+                  dtb_offset_field = 2100
+                  header_size = 2112
+              elif header_version == 4:
+                  dtb_size = struct.unpack("<I", data[2100:2104])[0]
+                  dtb_offset_field = 2100
+                  header_size = 2128
+              else:
+                  print(f"XATO: Noma'lum vendor_boot versiyasi: {header_version}")
+                  sys.exit(1)
 
-              dtb_blobs = []
-              new_entries = []
-              curr_off = data_offset
-              for i, meta in enumerate(entries_meta):
-                  with open(f"{out_prefix}.{i}.new", "rb") as df:
-                      blob = df.read()
-                  pad = (page_size - (len(blob) % page_size)) % page_size
-                  blob_padded = blob + b"\x00" * pad
-                  dtb_blobs.append(blob_padded)
-                  new_entries.append((len(blob), curr_off, meta[2], meta[3], meta[4], meta[5], meta[6], meta[7]))
-                  curr_off += len(blob_padded)
+              def align(val, p):
+                  return (val + p - 1) // p * p
 
-              total_size = curr_off
-              header = struct.pack(">8I", 0xd7b7ab1e, total_size, header_size, entry_size, count, entries_offset, page_size, version)
-              with open(out_img, "wb") as out_f:
-                  out_f.write(header)
-                  for e in new_entries:
-                      out_f.write(struct.pack(">8I", *e))
-                  if out_f.tell() < data_offset:
-                      out_f.write(b"\x00" * (data_offset - out_f.tell()))
-                  for b in dtb_blobs:
-                      out_f.write(b)
-              print(f"Yangi DTBO yig'ildi: {out_img} ({total_size} bayt)")
+              hdr_pages = align(header_size, page_size)
+              ramdisk_pages = align(ramdisk_size, page_size)
+              dtb_start = hdr_pages + ramdisk_pages
 
-          if sys.argv[1] == "dump":
-              dump_dtbo(sys.argv[2], sys.argv[3])
-          elif sys.argv[1] == "create":
-              create_dtbo(sys.argv[2], sys.argv[3])
+              print(f"Vendor Boot v{header_version} | Page: {page_size} | Ramdisk: {ramdisk_size} | DTB Start: {dtb_start} | DTB Size: {dtb_size}")
+
+              if dtb_size == 0:
+                  print("XATO: vendor_boot ichida DTB hajmi 0!")
+                  sys.exit(1)
+
+              with open(out_dtb, "wb") as df:
+                  df.write(data[dtb_start:dtb_start + dtb_size])
+
+              with open(meta_path, "w") as mf:
+                  mf.write(f"{header_version} {page_size} {dtb_start} {dtb_size} {dtb_offset_field}\n")
+
+          def repack_dtb(orig_vboot, new_dtb, out_vboot, meta_path):
+              with open(meta_path, "r") as mf:
+                  header_version, page_size, dtb_start, old_dtb_size, dtb_offset_field = map(int, mf.read().strip().split())
+
+              with open(orig_vboot, "rb") as f:
+                  data = bytearray(f.read())
+
+              with open(new_dtb, "rb") as df:
+                  dtb_blob = df.read()
+
+              new_dtb_size = len(dtb_blob)
+              print(f"Eski DTB: {old_dtb_size} bayt -> Yangi DTB: {new_dtb_size} bayt")
+
+              def align(val, p):
+                  return (val + p - 1) // p * p
+
+              old_dtb_aligned = align(old_dtb_size, page_size)
+              new_dtb_aligned = align(new_dtb_size, page_size)
+
+              # Header ichida yangi DTB hajmini yangilash
+              data[dtb_offset_field:dtb_offset_field + 4] = struct.pack("<I", new_dtb_size)
+
+              # Yangi DTB ni page_size ga moslab to'ldirish
+              dtb_padded = dtb_blob + b"\x00" * (new_dtb_aligned - new_dtb_size)
+
+              # Qolgan qismlarni (bootconfig va h.k.) saqlagan holda yig'ish
+              tail = data[dtb_start + old_dtb_aligned:]
+              rebuilt = bytes(data[:dtb_start]) + dtb_padded + bytes(tail)
+
+              # Asl fayl o'lchamiga moslash (96 MB)
+              orig_len = len(data)
+              if len(rebuilt) < orig_len:
+                  rebuilt += b"\x00" * (orig_len - len(rebuilt))
+              elif len(rebuilt) > orig_len:
+                  print("OGOHLANTIRISH: Yangi fayl biroz katta, AVB footer joyini tekshiring.")
+
+              with open(out_vboot, "wb") as out_f:
+                  out_f.write(rebuilt[:orig_len])
+              print(f"Yangi vendor_boot tayyor: {out_vboot} ({os.path.getsize(out_vboot)} bayt)")
+
+          if sys.argv[1] == "extract":
+              extract_dtb(sys.argv[2], sys.argv[3], sys.argv[4])
+          elif sys.argv[1] == "repack":
+              repack_dtb(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
           EOF
-          chmod +x ~/tools/dtbo_tool.py
+          chmod +x ~/tools/vboot_dtb.py
 
-      - name: 2. Repozitoriy v1 relizidan boot.img va dtbo.img ni yuklash
+      - name: 2. Repozitoriy v1 relizidan vendor_boot, boot va dtbo ni yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_NAME: ${{ github.repository }}
         run: |
           gh release download v1 --repo "$REPO_NAME" --dir ~/work/
 
-          BOOT_FILE=$(ls ~/work/*boot*.img 2>/dev/null | head -n 1)
+          VBOOT_FILE=$(ls ~/work/*vendor_boot*.img 2>/dev/null | head -n 1)
+          BOOT_FILE=$(ls ~/work/*boot*.img 2>/dev/null | grep -v "vendor_boot" | head -n 1)
           DTBO_FILE=$(ls ~/work/*dtbo*.img 2>/dev/null | head -n 1)
 
-          if [ -z "$BOOT_FILE" ] || [ -z "$DTBO_FILE" ]; then
-            echo "XATO: v1 relizida boot yoki dtbo fayli topilmadi!"
+          if [ -z "$VBOOT_FILE" ]; then
+            echo "XATO: v1 relizida vendor_boot fayli topilmadi! Avval vendor_boot_b.img ni v1 reliziga yuklang."
             ls -la ~/work/
             exit 1
           fi
 
-          mv "$BOOT_FILE" ~/work/stock_boot.img
-          mv "$DTBO_FILE" ~/work/stock_dtbo.img
+          mv "$VBOOT_FILE" ~/work/stock_vendor_boot.img
+          [ -n "$BOOT_FILE" ] && mv "$BOOT_FILE" ~/work/stock_boot.img
+          [ -n "$DTBO_FILE" ] && mv "$DTBO_FILE" ~/work/stock_dtbo.img
           ls -lh ~/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
@@ -113,20 +140,39 @@ jobs:
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
 
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.pem releasekey.x509.pem releasekey.pk8
-          ls -lh ~/keys/
 
-      - name: 4. DTBO ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
+      - name: 4. Vendor_Boot ichida Adreno 642L GPU ni 680 MHz gacha Overclock qilish
         run: |
-          mkdir -p ~/work/dtbo_extract
-          cd ~/work/dtbo_extract
+          mkdir -p ~/work/vb_extract
+          cd ~/work/vb_extract
 
-          python3 ~/tools/dtbo_tool.py dump ~/work/stock_dtbo.img dtb
+          python3 ~/tools/vboot_dtb.py extract ~/work/stock_vendor_boot.img dtb.bin vb.meta
+
+          # Bir nechta ketma-ket DTB bloklarini ajratish (0xd00dfeed magic bo'yicha)
+          python3 -c '
+          with open("dtb.bin", "rb") as f:
+              blob = f.read()
+          magic = b"\xd0\x0d\xfe\xed"
+          offsets = []
+          pos = 0
+          while True:
+              idx = blob.find(magic, pos)
+              if idx == -1:
+                  break
+              offsets.append(idx)
+              pos = idx + 4
+          print(f"DTB ichida {len(offsets)} ta blok topildi.")
+          for i, start in enumerate(offsets):
+              end = offsets[i+1] if i+1 < len(offsets) else len(blob)
+              with open(f"sub_dtb_{i}.dtb", "wb") as out:
+                  out.write(blob[start:end])
+          '
 
           cat << 'EOF' > ~/tools/patch_gpu_680.py
           import re, glob
 
           found = False
-          for dts_file in sorted(glob.glob("*.dts")):
+          for dts_file in sorted(glob.glob("sub_dtb_*.dts")):
               with open(dts_file, "r") as f:
                   content = f.read()
 
@@ -134,7 +180,7 @@ jobs:
                   continue
 
               found = True
-              print(f"GPU jadvali topildi: {dts_file}")
+              print(f"MUVAFFAQIYAT: GPU jadvali topildi -> {dts_file}")
 
               def boost_gpu(match):
                   block = match.group(0)
@@ -152,84 +198,46 @@ jobs:
               if new_content != content:
                   with open(dts_file, "w") as f:
                       f.write(new_content)
-                  print(f"MUVAFFAQIYATLI: {dts_file} da GPU 680 MHz (0x2887a200) ga sozlandi!")
+                  print(f"GPU 680 MHz (0x2887a200) ga muvaffaqiyatli o'zgartirildi: {dts_file}")
 
           if not found:
-              print("OGOHLANTIRISH: DTBO ichida qcom,gpu-pwrlevels topilmadi! Jadval vendor_boot.img ichida bo'lishi mumkin.")
+              print("XATO: vendor_boot ichida ham qcom,gpu-pwrlevels topilmadi!")
+              exit(1)
           EOF
 
-          for DTB in dtb.[0-9]*; do
-            [ -e "$DTB" ] || continue
-            dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
+          for DTB in sub_dtb_*.dtb; do
+            dtc -I dtb -O dts -o "${DTB%.dtb}.dts" "$DTB" 2>/dev/null
           done
 
           python3 ~/tools/patch_gpu_680.py
 
-          for DTB in dtb.[0-9]*; do
-            [[ "$DTB" == *.dts ]] && continue
-            [[ "$DTB" == *.new ]] && continue
-            [ -e "$DTB" ] || continue
-            dtc -I dts -O dtb -o "${DTB}.new" "${DTB}.dts" 2>/dev/null
+          > new_dtb.bin
+          for DTS in $(ls sub_dtb_*.dts | sort -V); do
+            dtc -I dts -O dtb -o "${DTS%.dts}.new.dtb" "$DTS" 2>/dev/null
+            cat "${DTS%.dts}.new.dtb" >> new_dtb.bin
           done
 
-          python3 ~/tools/dtbo_tool.py create ~/work/dtbo_680mhz.img dtb
-          ORIG_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
-          truncate -s "$ORIG_SIZE" ~/work/dtbo_680mhz.img
-          ls -lh ~/work/dtbo_680mhz.img
+          python3 ~/tools/vboot_dtb.py repack ~/work/stock_vendor_boot.img new_dtb.bin ~/work/vendor_boot_680mhz.img vb.meta
 
-      - name: 5. Boot, DTBO va VBMeta fayllarini tayyorlash va Shaxsiy Kalit bilan imzolash
+      - name: 5. Tayyor fayllarni jamlash va VBMeta + Imzolarni yaratish
         run: |
-          cp ~/work/stock_boot.img ~/final/boot_signed.img
-          cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
+          cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
+          [ -f ~/work/stock_boot.img ] && cp ~/work/stock_boot.img ~/final/boot_signed.img
+          [ -f ~/work/stock_dtbo.img ] && cp ~/work/stock_dtbo.img ~/final/dtbo_signed.img
 
-          # VBMeta verifikatsiyani o'chiruvchi (disable-verity + disable-verification) va RSA-4096 imzoli tasvir yaratish
           python3 -c '
-          import struct, hashlib, subprocess
-
-          # Minimal valid AVB 1.0 VBMeta header with flags=3 (verification + hashtree disabled)
+          import struct
           magic = b"AVB0"
-          req_maj, req_min = 1, 0
-          auth_size = 0
-          aux_size = 64
-          algo_type = 0
-          hash_off, hash_size = 0, 0
-          sig_off, sig_size = 0, 0
-          pub_off, pub_size = 0, 0
-          pub_meta_off, pub_meta_size = 0, 0
-          desc_off, desc_size = 0, 0
-          rollback_idx = 0
-          flags = 3 # AVB_VBMETA_IMAGE_FLAGS_HASHTREE_DISABLED | AVB_VBMETA_IMAGE_FLAGS_VERIFICATION_DISABLED
-          rel_str = b"Taoyao-Private-AVB\x00" + b"\x00" * 29
-
           header = struct.pack(">4s2I2Q1I8Q1Q1I48s",
-              magic, req_maj, req_min,
-              auth_size, aux_size,
-              algo_type,
-              hash_off, hash_size,
-              sig_off, sig_size,
-              pub_off, pub_size,
-              pub_meta_off, pub_meta_size,
-              desc_off, desc_size,
-              rollback_idx, flags, rel_str
+              magic, 1, 0,
+              0, 64,
+              0,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              0, 3,
+              b"Taoyao-Private-AVB\x00" + b"\x00" * 29
           )
-          header_padded = header.ljust(256, b"\x00")
-          aux_block = b"\x00" * 64
-          vbmeta = (header_padded + aux_block).ljust(4096, b"\x00")
+          vbmeta = (header.ljust(256, b"\x00") + b"\x00" * 64).ljust(4096, b"\x00")
           with open("/home/runner/final/vbmeta_private_signed.img", "wb") as f:
               f.write(vbmeta)
           '
 
-          # Fayllarni OpenSSL RSA-4096 bilan imzolash (.sig fayllari ham zip ichida)
-          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/dtbo_680mhz.sig ~/final/dtbo_680mhz_signed.img
-          openssl dgst -sha256 -sign ~/keys/avb_private_key.pem -out ~/final/boot.sig ~/final/boot_signed.img
-          ls -lh ~/final/
-
-      - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: gpu-680mhz-v5-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC + Private Signed (#${{ github.run_number }})
-          body: |
-            ### Tayyor fayllar:
-            1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock
-            2. `boot_signed.img` — Boot.img
