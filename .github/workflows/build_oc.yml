@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC + Real AVB Chain Signing
+name: Taoyao 680MHz GPU OC v2
 
 on:
   workflow_dispatch:
@@ -13,13 +13,15 @@ jobs:
       - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, Python)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget
+          sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget git
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          curl -fsSL "https://githubusercontent.com" -o ~/tools/avbtool
+          git clone --depth=1 -b lineage-21.0 https://github.com ~/tools/avb_repo
+          cp ~/tools/avb_repo/avbtool.py ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          curl -fsSL "https://githubusercontent.com" -o ~/tools/mkdtboimg.py
+          git clone --depth=1 -b lineage-21.0 https://github.com ~/tools/ufdt_repo
+          cp ~/tools/ufdt_repo/utils/src/mkdtboimg.py ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
 
       - name: 2. Repozitoriy v1 relizidan boot.img va dtbo.img ni yuklash
@@ -148,14 +150,14 @@ jobs:
       - name: 6. Tayyor fayllarni GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-chain-${{ github.run_number }}
+          tag_name: gpu-680mhz-v2-${{ github.run_number }}
           name: Taoyao 680MHz GPU OC + AVB Chain Signed (#${{ github.run_number }})
           body: |
             ### Haqiqiy AVB Chain of Trust bilan imzolangan fayllar:
             1. `dtbo_680mhz_signed.img` — Adreno 642L GPU 680 MHz Overclock
             2. `boot_signed.img` — Shaxsiy kalit bilan qayta imzolangan boot.img
             3. `vbmeta_private_signed.img` — `boot` va `dtbo` descriptorlarini o'z ichiga olgan haqiqiy AVB zanjiri (`--flag 0`)
-            4. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar (Bootloader'ni qayta qulflash uchun `avb_public_key.avbpubkey` ishlatiladi)
+            4. `Taoyao-Private-Signing-Keys.zip` — Shaxsiy RSA-4096 kalitlar
           files: |
             ~/final/dtbo_680mhz_signed.img
             ~/final/boot_signed.img
