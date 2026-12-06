@@ -27,7 +27,6 @@ jobs:
           curl -fsSL "${U1}${U2}${U3}${U5}" -o ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
 
-          # Magisk v28.1 ni API siz to'g'ridan-to'g'ri yuklash
           U6="github"
           U7=".com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
           curl -fsSL "${U1}${U2}${U6}${U7}" -o ~/tools/magisk.apk
@@ -36,25 +35,13 @@ jobs:
           chmod +x ~/tools/magiskboot
 
       - name: 2. Repozitoriy v1 relizidan boot, dtbo va vendor_boot fayllarini yuklash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          REPO="${{ github.repository }}"
-          U1="https"
-          U2="://"
-          U_REL="${U1}${U2}https://github.com{REPO}/releases/tags/v1"
-          ASSETS_JSON=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "$U_REL")
-
-          BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^boot.*\\.img$")) | .browser_download_url' | head -n 1)
-          DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
-          VBOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("^vendor_boot.*\\.img$")) | .browser_download_url' | head -n 1)
-
-          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ] || [ -z "$VBOOT_URL" ] || [ "$VBOOT_URL" = "null" ]; then
-            echo "XATO: v1 relizida boot, dtbo yoki vendor_boot fayli topilmadi!"
-            exit 1
-          fi
-
-          curl -fsSL "$BOOT_URL" -o ~/work/stock_boot.img
-          curl -fsSL "$DTBO_URL" -o ~/work/stock_dtbo.img
-          curl -fsSL "$VBOOT_URL" -o ~/work/stock_vendor_boot.img
+          gh release download v1 --repo "${{ github.repository }}" --dir ~/work
+          mv ~/work/boot*.img ~/work/stock_boot.img
+          mv ~/work/dtbo*.img ~/work/stock_dtbo.img
+          mv ~/work/vendor_boot*.img ~/work/stock_vendor_boot.img
           ls -lh ~/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
@@ -123,7 +110,6 @@ jobs:
           cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          # 1. boot_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/boot_signed.img \
@@ -132,7 +118,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 2. vendor_boot_680mhz_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/vendor_boot_680mhz_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/vendor_boot_680mhz_signed.img \
@@ -141,7 +126,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 3. dtbo_680mhz_signed.img
           python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
           python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/dtbo_680mhz_signed.img \
@@ -150,7 +134,6 @@ jobs:
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # 4. vbmeta_private_signed.img
           python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096 \
