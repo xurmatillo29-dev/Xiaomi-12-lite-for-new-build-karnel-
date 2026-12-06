@@ -16,17 +16,17 @@ jobs:
           sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip jq curl wget build-essential
           mkdir -p ~/tools ~/work ~/keys ~/final
 
-          # Android avbtool (AVB imzolash uchun) yuklash
-          wget -q "https://googlesource.com" -O - | base64 -d > ~/tools/avbtool
+          # Android avbtool (GitHub AOSP mirror orqali to'g'ridan-to'g'ri yuklash)
+          curl -fsSL "https://githubusercontent.com" -o ~/tools/avbtool
           chmod +x ~/tools/avbtool
 
-          # mkdtboimg (DTBO ochish va yig'ish uchun) yuklash
-          wget -q "https://googlesource.com" -O - | base64 -d > ~/tools/mkdtboimg.py
+          # mkdtboimg (GitHub LineageOS mirror orqali to'g'ridan-to'g'ri yuklash)
+          curl -fsSL "https://githubusercontent.com" -o ~/tools/mkdtboimg.py
           chmod +x ~/tools/mkdtboimg.py
 
           # magiskboot yuklash
           MAGISK_URL=$(curl -s "https://github.com" | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' | head -n 1)
-          wget -q "$MAGISK_URL" -O ~/tools/magisk.apk
+          curl -fsSL "$MAGISK_URL" -o ~/tools/magisk.apk
           unzip -q ~/tools/magisk.apk lib/x86_64/libmagiskboot.so -d ~/tools/
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
@@ -40,13 +40,13 @@ jobs:
           BOOT_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("boot.*\\.img$")) | .browser_download_url' | head -n 1)
           DTBO_URL=$(echo "$ASSETS_JSON" | jq -r '.assets[] | select(.name | test("dtbo.*\\.img$")) | .browser_download_url' | head -n 1)
 
-          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ]; then
+          if [ -z "$BOOT_URL" ] || [ -z "$DTBO_URL" ] || [ "$BOOT_URL" = "null" ] || [ "$DTBO_URL" = "null" ]; then
             echo "XATO: v1 relizida boot yoki dtbo fayli topilmadi!"
             exit 1
           fi
 
-          wget -q "$BOOT_URL" -O ~/work/stock_boot.img
-          wget -q "$DTBO_URL" -O ~/work/stock_dtbo.img
+          curl -fsSL "$BOOT_URL" -o ~/work/stock_boot.img
+          curl -fsSL "$DTBO_URL" -o ~/work/stock_dtbo.img
           ls -lh ~/work/
 
       - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
@@ -54,7 +54,7 @@ jobs:
           cd ~/keys
           # 1. AVB (boot / dtbo / vbmeta) uchun RSA-4096 shaxsiy kalit
           openssl genrsa -out avb_private_key.pem 4096
-          ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
+          python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
 
           # 2. X.509 Sertifikat (Kernel/ZIP signing uchun)
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
@@ -84,10 +84,8 @@ jobs:
               print(f"GPU jadvali topildi: {dts_file}")
 
               # Mavjud eng yuqori GPU chastotasini 680 MHz (0x2887a200 = 680000000 Hz) ga oshirish
-              # Adreno 642L standart max: 490MHz (0x1d34d600) yoki 550MHz (0x20c85580)
               def boost_gpu(match):
                   block = match.group(0)
-                  # qcom,gpu-freq = <0x...>; qatoridagi birinchi (eng yuqori) chastotani 680MHz qilish
                   block_new = re.sub(
                       r'(qcom,gpu-pwrlevel@0\s*\{[^}]*?qcom,gpu-freq\s*=\s*<)0x[0-9a-fA-F]+(>)',
                       r'\g<1>0x2887a200\2',
@@ -97,8 +95,6 @@ jobs:
                   return block_new
 
               new_content = re.sub(r'qcom,gpu-pwrlevels\s*\{.*?\};', boost_gpu, content, flags=re.DOTALL)
-
-              # Agar max-freq ham cheklangan bo'lsa, uni ham 680MHz ga ko'tarish
               new_content = re.sub(r'(qcom,max-freq\s*=\s*<)0x[0-9a-fA-F]+(>)', r'\g<1>0x2887a200\2', new_content)
 
               if new_content != content:
@@ -107,7 +103,6 @@ jobs:
                   print(f"MUVAFFAQIYATLI: {dts_file} da GPU 680 MHz (0x2887a200) ga sozlandi!")
           EOF
 
-          # Barcha DTB fayllarni DTS (matn) ga o'girish, GPU ni 680MHz qilish va qayta DTB ga yig'ish
           for DTB in dtb.*; do
             [ -e "$DTB" ] || continue
             dtc -I dtb -O dts -o "${DTB}.dts" "$DTB" 2>/dev/null
@@ -122,7 +117,6 @@ jobs:
           done
 
           python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
-          # Asl DTBO hajmiga tenglashtirish (24 MB)
           ORIG_SIZE=$(stat -c%s ~/work/stock_dtbo.img)
           truncate -s "$ORIG_SIZE" ~/work/dtbo_680mhz.img
           ls -lh ~/work/dtbo_680mhz.img
@@ -132,25 +126,23 @@ jobs:
           cp ~/work/stock_boot.img ~/final/boot_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          # Avval eski AVB footerlarni tozalab, shaxsiy RSA-4096 kalit bilan yangidan imzolash
-          ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
-          ~/tools/avbtool add_hash_footer \
+          python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/boot_signed.img \
             --partition_name boot \
             --partition_size $(stat -c%s ~/work/stock_boot.img) \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
-          ~/tools/avbtool add_hash_footer \
+          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
+          python3 ~/tools/avbtool add_hash_footer \
             --image ~/final/dtbo_680mhz_signed.img \
             --partition_name dtbo \
             --partition_size $(stat -c%s ~/work/stock_dtbo.img) \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096
 
-          # Shaxsiy kalitga mos yangi vbmeta yaratish (bootloop bo'lmasligi uchun)
-          ~/tools/avbtool make_vbmeta_image \
+          python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
             --algorithm SHA256_RSA4096 \
             --flag 2 \
@@ -170,14 +162,6 @@ jobs:
             2. `boot_signed.img` — EvolutionX 9.2 boot.img (shaxsiy kalit bilan imzolangan)
             3. `vbmeta_private_signed.img` — Shaxsiy kalitga moslangan vbmeta (bootloop oldini olish uchun)
             4. `Taoyao-Private-Signing-Keys.zip` — Sizning shaxsiy RSA-4096 kalitlaringiz (saqlab qo'ying!)
-
-            ### O'rnatish (Fastboot orqali):
-            ```bash
-            fastboot flash boot_b boot_signed.img
-            fastboot flash dtbo_b dtbo_680mhz_signed.img
-            fastboot flash vbmeta_b vbmeta_private_signed.img
-            fastboot reboot
-            ```
           files: |
             ~/final/dtbo_680mhz_signed.img
             ~/final/boot_signed.img
@@ -185,4 +169,3 @@ jobs:
             ~/final/Taoyao-Private-Signing-Keys.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
