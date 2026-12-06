@@ -1,4 +1,4 @@
-name: Build Taoyao 680MHz GPU OC (Compressed Pack)
+name: Build Taoyao 680MHz GPU OC (Kernel_DTB Fix + Signed)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: 1. Kerakli vositalarni o‘rnatish (DTC, AVBTool, MagiskBoot, XZ)
+      - name: 1. Kerakli vositalarni o‘rnatish
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y device-tree-compiler python3 python3-pip openssl zip unzip xz-utils jq curl wget build-essential
@@ -34,7 +34,7 @@ jobs:
           mv ~/tools/lib/x86_64/libmagiskboot.so ~/tools/magiskboot
           chmod +x ~/tools/magiskboot
 
-      - name: 2. Repozitoriy v1 relizidan boot, dtbo va vendor_boot fayllarini yuklash
+      - name: 2. Repozitoriy v1 relizidan fayllarni yuklash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -42,20 +42,17 @@ jobs:
           mv ~/work/boot*.img ~/work/stock_boot.img
           mv ~/work/dtbo*.img ~/work/stock_dtbo.img
           mv ~/work/vendor_boot*.img ~/work/stock_vendor_boot.img
-          ls -lh ~/work/
 
-      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini (Private Signing Keys) yaratish
+      - name: 3. Shaxsiy RSA-4096 Imzolash Kalitlarini yaratish
         run: |
           cd ~/keys
           openssl genrsa -out avb_private_key.pem 4096
           python3 ~/tools/avbtool extract_public_key --key avb_private_key.pem --output avb_public_key.avbpubkey
-
           openssl req -new -x509 -sha256 -key avb_private_key.pem -out releasekey.x509.pem -days 3650 -subj "/CN=Taoyao-Private-Kernel-Key/"
           openssl pkcs8 -topk8 -inform PEM -outform DER -in avb_private_key.pem -out releasekey.pk8 -nocrypt
-
           zip -q ~/final/Taoyao-Private-Signing-Keys.zip avb_private_key.pem avb_public_key.avbpubkey releasekey.x509.pem releasekey.pk8
 
-      - name: 4. Vendor_Boot va DTBO ichida Adreno 642L GPU ni 680 MHz ga Overclock qilish
+      - name: 4. Vendor_Boot (kernel_dtb) va DTBO ichida GPU ni 680 MHz ga o'tkazish
         run: |
           cat << 'EOF' > ~/tools/patch_dtb_binary.py
           import sys, struct
@@ -73,16 +70,16 @@ jobs:
                   new_data = data.replace(FREQ_550, FREQ_680).replace(FREQ_490, FREQ_680)
                   with open(path, "wb") as f:
                       f.write(new_data)
-                  print(f"[PATCHED] {path}: 550MHz({c550} ta) va 490MHz({c490} ta) -> 680MHz (680000000 Hz) ga o'zgartirildi!")
+                  print(f"[SUCCESS PATCHED] {path}: 550MHz({c550} ta) va 490MHz({c490} ta) -> 680MHz (680000000 Hz)!")
           EOF
 
-          # A. VENDOR_BOOT ichidagi DTB ni ochish va patch qilish
+          # A. VENDOR_BOOT ichidagi barcha fayllarni (dtb / kernel_dtb) ochish va patch qilish
           mkdir -p ~/work/vboot_unpack
           cd ~/work/vboot_unpack
           ~/tools/magiskboot unpack ~/work/stock_vendor_boot.img
-          if [ -f "dtb" ]; then
-            python3 ~/tools/patch_dtb_binary.py dtb | tee ~/work/patch_report.txt
-          fi
+          echo "=== Vendor_Boot ichidagi fayllar ==="
+          ls -lh
+          python3 ~/tools/patch_dtb_binary.py * | tee ~/work/patch_report.txt
           ~/tools/magiskboot repack ~/work/stock_vendor_boot.img ~/work/vendor_boot_680mhz.img
 
           # B. DTBO ichidagi barcha DTB overlaylarni ochish va patch qilish
@@ -94,38 +91,27 @@ jobs:
           DTB_ARGS=$(ls dtb.* | sort -V | tr '\n' ' ')
           python3 ~/tools/mkdtboimg.py create ~/work/dtbo_680mhz.img --page_size=4096 $DTB_ARGS
 
-          echo "=== GPU 680MHz PATCH HISOBOTI ==="
+          echo "=== YAKUNIY GPU 680MHz PATCH HISOBOTI ==="
           cat ~/work/patch_report.txt
 
-      - name: 5. Boot, Vendor_Boot, DTBO va VBMeta fayllarini Shaxsiy Kalit bilan AVB imzolash
+      - name: 5. AVB Shaxsiy Kalit bilan imzolash va siqish
         run: |
           cp ~/work/stock_boot.img ~/final/boot_signed.img
           cp ~/work/vendor_boot_680mhz.img ~/final/vendor_boot_680mhz_signed.img
           cp ~/work/dtbo_680mhz.img ~/final/dtbo_680mhz_signed.img
 
-          python3 ~/tools/avbtool erase_footer --image ~/final/boot_signed.img 2>/dev/null || true
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/boot_signed.img \
-            --partition_name boot \
-            --partition_size $(stat -c%s ~/work/stock_boot.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
-
-          python3 ~/tools/avbtool erase_footer --image ~/final/vendor_boot_680mhz_signed.img 2>/dev/null || true
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/vendor_boot_680mhz_signed.img \
-            --partition_name vendor_boot \
-            --partition_size $(stat -c%s ~/work/stock_vendor_boot.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
-
-          python3 ~/tools/avbtool erase_footer --image ~/final/dtbo_680mhz_signed.img 2>/dev/null || true
-          python3 ~/tools/avbtool add_hash_footer \
-            --image ~/final/dtbo_680mhz_signed.img \
-            --partition_name dtbo \
-            --partition_size $(stat -c%s ~/work/stock_dtbo.img) \
-            --key ~/keys/avb_private_key.pem \
-            --algorithm SHA256_RSA4096
+          for PART in boot:boot_signed.img:stock_boot.img vendor_boot:vendor_boot_680mhz_signed.img:stock_vendor_boot.img dtbo:dtbo_680mhz_signed.img:stock_dtbo.img; do
+            P_NAME=$(echo $PART | cut -d: -f1)
+            OUT_F=$(echo $PART | cut -d: -f2)
+            ORIG_F=$(echo $PART | cut -d: -f3)
+            python3 ~/tools/avbtool erase_footer --image ~/final/$OUT_F 2>/dev/null || true
+            python3 ~/tools/avbtool add_hash_footer \
+              --image ~/final/$OUT_F \
+              --partition_name $P_NAME \
+              --partition_size $(stat -c%s ~/work/$ORIG_F) \
+              --key ~/keys/avb_private_key.pem \
+              --algorithm SHA256_RSA4096
+          done
 
           python3 ~/tools/avbtool make_vbmeta_image \
             --key ~/keys/avb_private_key.pem \
@@ -134,24 +120,18 @@ jobs:
             --padding_size 4096 \
             --output ~/final/vbmeta_private_signed.img
 
-          # Barcha tayyor fayllarni maksimal siqish bilan bitta arxivga joylash (trafikni 4x tejash)
           cd ~/final
-          tar -cf - boot_signed.img vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
-          ls -lh ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
+          tar -cf - vendor_boot_680mhz_signed.img dtbo_680mhz_signed.img vbmeta_private_signed.img Taoyao-Private-Signing-Keys.zip | xz -9e -T0 > ~/final/Taoyao-680MHz-Update-Only.tar.xz
+          ls -lh ~/final/Taoyao-680MHz-Update-Only.tar.xz
 
-      - name: 6. Siqilgan arxivni GitHub Releases ga chiqarish
+      - name: 6. GitHub Releases ga chiqarish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: gpu-680mhz-pack-${{ github.run_number }}
-          name: Taoyao 680MHz GPU OC Compressed Pack (#${{ github.run_number }})
+          tag_name: gpu-680mhz-v2-${{ github.run_number }}
+          name: Taoyao 680MHz GPU OC Fixed (Kernel_DTB) (#${{ github.run_number }})
           body: |
-            ### Bitta siqilgan arxiv (`Taoyao-680MHz-OC-Full-Pack.tar.xz`):
-            Ichida barcha imzolangan `.img` fayllar va shaxsiy kalitlar mavjud (hajmi ~312 MB dan ~65 MB gacha qisqartirilgan).
-
-            ### Telefonda ochish (ZArchiver yoki Termux):
-            ```bash
-            tar -xf Taoyao-680MHz-OC-Full-Pack.tar.xz
-            ```
-          files: ~/final/Taoyao-680MHz-OC-Full-Pack.tar.xz
+            ### Yangilangan kichik paket (`Taoyao-680MHz-Update-Only.tar.xz` — ~25 MB):
+            `boot_b` ni qayta yuklash shart emas (sizda allaqachon imzolangan `boot_signed.img` yozilgan). Faqat **`vendor_boot_680mhz_signed.img`**, **`dtbo_680mhz_signed.img`** va **`vbmeta_private_signed.img`** ni yozasiz!
+          files: ~/final/Taoyao-680MHz-Update-Only.tar.xz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
